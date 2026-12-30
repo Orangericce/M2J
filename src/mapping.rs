@@ -42,7 +42,8 @@ pub struct Stick {
     invert_y: bool,
     deadzone: f64,
     coupled: bool,
-    center_factor: f64,
+    center_factor_x: f64,
+    center_factor_y: f64,
     smooth_factor: f64,
 }
 
@@ -61,7 +62,8 @@ impl Stick {
             deadzone: settings.deadzone,
             coupled: settings.coupled,
             // Rate-independent equivalents of the 60 Hz per-tick values.
-            center_factor: 1.0 - (1.0 - settings.center_speed).powf(ratio),
+            center_factor_x: 1.0 - (1.0 - settings.center_speed_x).powf(ratio),
+            center_factor_y: 1.0 - (1.0 - settings.center_speed_y).powf(ratio),
             smooth_factor: settings.smoothing.powf(ratio),
         }
     }
@@ -89,9 +91,8 @@ impl Stick {
     /// Advances one polling tick: coupled spring-back, shaping and output smoothing.
     pub fn tick(&mut self) -> (i32, i32) {
         if self.coupled {
-            let keep = 1.0 - self.center_factor;
-            self.x *= keep;
-            self.y *= keep;
+            self.x *= 1.0 - self.center_factor_x;
+            self.y *= 1.0 - self.center_factor_y;
             if self.x.abs() < 0.5 {
                 self.x = 0.0;
             }
@@ -225,7 +226,8 @@ mod tests {
     fn coupled_springs_back_and_snaps_to_center() {
         let settings = Settings {
             polling_hz: 60,
-            center_speed: 0.04,
+            center_speed_x: 0.04,
+            center_speed_y: 0.04,
             ..Settings::default()
         };
         let mut stick = Stick::new(&settings);
@@ -251,13 +253,30 @@ mod tests {
     }
 
     #[test]
-    fn center_speed_one_snaps_in_one_tick() {
+    fn center_speed_scales_axes_independently() {
         let settings = Settings {
-            center_speed: 1.0,
+            polling_hz: 60,
+            center_speed_x: 0.5,
+            center_speed_y: 0.0,
             ..Settings::default()
         };
         let mut stick = Stick::new(&settings);
         stick.add_motion(RelativeAxisCode::REL_X, 100);
+        stick.add_motion(RelativeAxisCode::REL_Y, 100);
+        assert_eq!(stick.tick(), (800, 1600));
+        assert_eq!(stick.tick(), (400, 1600));
+    }
+
+    #[test]
+    fn center_speed_one_snaps_in_one_tick() {
+        let settings = Settings {
+            center_speed_x: 1.0,
+            center_speed_y: 1.0,
+            ..Settings::default()
+        };
+        let mut stick = Stick::new(&settings);
+        stick.add_motion(RelativeAxisCode::REL_X, 100);
+        stick.add_motion(RelativeAxisCode::REL_Y, 100);
         assert_eq!(stick.tick(), (0, 0));
     }
 
@@ -265,7 +284,8 @@ mod tests {
     fn centering_and_smoothing_are_polling_rate_independent() {
         let slow_settings = Settings {
             polling_hz: 60,
-            center_speed: 0.1,
+            center_speed_x: 0.1,
+            center_speed_y: 0.1,
             smoothing: 0.99,
             ..Settings::default()
         };

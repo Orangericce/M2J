@@ -22,7 +22,8 @@ pub struct Settings {
     pub trigger_mode: TriggerMode,
     pub coupled: bool,
     /// Fraction of the remaining deflection removed per 60 Hz reference tick (0..=1).
-    pub center_speed: f64,
+    pub center_speed_x: f64,
+    pub center_speed_y: f64,
     pub sensitivity_x: f64,
     pub sensitivity_y: f64,
     /// Fraction of full deflection ignored around center (0..=0.95).
@@ -37,10 +38,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            trigger: "BTN_SIDE".to_string(),
+            trigger: "KEY_LEFTALT+KEY_SPACE".to_string(),
             trigger_mode: TriggerMode::Toggle,
             coupled: true,
-            center_speed: 0.04,
+            center_speed_x: 0.04,
+            center_speed_y: 0.04,
             sensitivity_x: 1.0,
             sensitivity_y: 1.0,
             deadzone: 0.0,
@@ -63,8 +65,13 @@ impl Settings {
                 bail!("{name} must be a finite number > 0");
             }
         }
-        if !self.center_speed.is_finite() || !(0.0..=1.0).contains(&self.center_speed) {
-            bail!("center_speed must be between 0 and 1");
+        for (name, value) in [
+            ("center_speed_x", self.center_speed_x),
+            ("center_speed_y", self.center_speed_y),
+        ] {
+            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                bail!("{name} must be between 0 and 1");
+            }
         }
         if !self.deadzone.is_finite() || !(0.0..=0.95).contains(&self.deadzone) {
             bail!("deadzone must be between 0 and 0.95");
@@ -79,12 +86,51 @@ impl Settings {
     }
 }
 
+/// Last mouse selected (by evdev path and device name), remembered across launches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMouse {
+    pub path: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(flatten)]
     pub settings: Settings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouse: Option<SavedMouse>,
     #[serde(default)]
     pub presets: BTreeMap<String, Settings>,
+}
+
+fn migrate_center_speed(table: &mut toml::Table) {
+    if let Some(legacy) = table.remove("center_speed") {
+        for key in ["center_speed_x", "center_speed_y"] {
+            if !table.contains_key(key) {
+                table.insert(key.to_string(), legacy.clone());
+            }
+        }
+    }
+}
+
+fn parse_settings(text: &str) -> Result<Settings> {
+    let mut table: toml::Table = toml::from_str(text)?;
+    migrate_center_speed(&mut table);
+    Ok(toml::Value::Table(table).try_into()?)
+}
+
+fn parse_config(text: &str) -> Result<Config> {
+    let mut table: toml::Table = toml::from_str(text)?;
+    migrate_center_speed(&mut table);
+    if let Some(presets) = table.get_mut("presets").and_then(toml::Value::as_table_mut) {
+        let names: Vec<String> = presets.keys().cloned().collect();
+        for name in names {
+            if let Some(preset) = presets.get_mut(&name).and_then(toml::Value::as_table_mut) {
+                migrate_center_speed(preset);
+            }
+        }
+    }
+    Ok(toml::Value::Table(table).try_into()?)
 }
 
 pub fn default_path() -> Result<PathBuf> {
@@ -110,7 +156,7 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read config {}", path.display()))?;
         let config: Self =
-            toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))?;
+            parse_config(&text).with_context(|| format!("invalid config {}", path.display()))?;
         config
             .settings
             .validate()
@@ -164,7 +210,7 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read preset {}", path.display()))?;
         let settings: Settings =
-            toml::from_str(&text).with_context(|| format!("invalid preset {}", path.display()))?;
+            parse_settings(&text).with_context(|| format!("invalid preset {}", path.display()))?;
         settings
             .validate()
             .with_context(|| format!("invalid preset {}", path.display()))?;
@@ -193,10 +239,11 @@ mod tests {
         assert_eq!(config.settings, Settings::default());
         let text = std::fs::read_to_string(&path).unwrap();
         for key in [
-            "trigger =",
+            "trigger = \"KEY_LEFTALT+KEY_SPACE\"",
             "trigger_mode = \"toggle\"",
             "coupled = true",
-            "center_speed =",
+            "center_speed_x = 0.04",
+            "center_speed_y = 0.04",
             "sensitivity_x = 1.0",
             "sensitivity_y = 1.0",
             "deadzone = 0.0",
@@ -215,10 +262,15 @@ mod tests {
             ..Settings::default()
         };
         config.save_preset("war-thunder", preset.clone()).unwrap();
+        config.mouse = Some(SavedMouse {
+            path: "/dev/input/event9".to_string(),
+            name: "Test Mouse".to_string(),
+        });
         config.save(&path).unwrap();
 
         let reloaded = Config::load_or_init(&path).unwrap();
         assert_eq!(reloaded.settings, Settings::default());
+        assert_eq!(reloaded.mouse, config.mouse);
         assert_eq!(reloaded.load_preset("war-thunder").unwrap(), preset);
         assert!(reloaded.load_preset("missing").is_err());
 
@@ -234,8 +286,29 @@ mod tests {
         let config = Config::load_or_init(&path).unwrap();
         assert_eq!(config.settings.trigger, "KEY_F13");
         assert_eq!(config.settings.sensitivity_y, 0.5);
+        assert_eq!(config.settings.center_speed_x, 0.04);
         assert_eq!(config.settings.polling_hz, 500);
         assert!(config.settings.coupled);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_center_speed_migrates_to_both_axes() {
+        let dir = temp_dir("legacy");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "trigger = \"KEY_F13\"\ncenter_speed = 0.25\n\n[presets.old]\ncenter_speed = 0.1\n",
+        )
+        .unwrap();
+
+        let config = Config::load_or_init(&path).unwrap();
+        assert_eq!(config.settings.center_speed_x, 0.25);
+        assert_eq!(config.settings.center_speed_y, 0.25);
+        let preset = config.load_preset("old").unwrap();
+        assert_eq!(preset.center_speed_x, 0.1);
+        assert_eq!(preset.center_speed_y, 0.1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -273,7 +346,11 @@ mod tests {
                 ..Settings::default()
             },
             Settings {
-                center_speed: 1.5,
+                center_speed_x: 1.5,
+                ..Settings::default()
+            },
+            Settings {
+                center_speed_y: f64::NAN,
                 ..Settings::default()
             },
             Settings {

@@ -61,6 +61,24 @@ pub fn default_mouse_path(devices: &[MouseInfo]) -> Option<PathBuf> {
     Some(preferred.unwrap_or(first).path.clone())
 }
 
+/// Picks the mouse to use: the saved path when its device name still matches, otherwise a
+/// uniquely named mouse at a new event path, otherwise the default auto-pick.
+pub fn pick_mouse_path(devices: &[MouseInfo], saved: Option<(&str, &str)>) -> Option<PathBuf> {
+    if let Some((saved_path, saved_name)) = saved {
+        let mice = || devices.iter().filter(|info| info.is_mouse);
+        if let Some(info) =
+            mice().find(|info| info.path == Path::new(saved_path) && info.name == saved_name)
+        {
+            return Some(info.path.clone());
+        }
+        let mut same_name = mice().filter(|info| info.name == saved_name);
+        if let (Some(only), None) = (same_name.next(), same_name.next()) {
+            return Some(only.path.clone());
+        }
+    }
+    default_mouse_path(devices)
+}
+
 fn same_device(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -85,14 +103,17 @@ pub fn open_trigger_devices(mouse_path: &Path, keys: &[KeyCode]) -> Vec<Device> 
         .collect()
 }
 
-/// Opens the requested mouse: a `/dev/input/eventN` path, or the single device whose name
-/// contains `spec` (case-insensitive). Without `spec`, the default mouse is used.
-pub fn open_mouse(spec: Option<&str>) -> Result<(PathBuf, Device)> {
+/// Opens the requested mouse: a `/dev/input/eventN` path, or the single mouse whose name
+/// contains `spec` (case-insensitive). Without `spec`, the saved mouse is used if its name
+/// still matches its path (or it is the only mouse with that name), else the default mouse.
+pub fn open_mouse(spec: Option<&str>, saved: Option<(&str, &str)>) -> Result<(PathBuf, Device)> {
     let Some(spec) = spec else {
-        let Some(path) = default_mouse_path(&list_devices()) else {
+        let devices = list_devices();
+        let Some(path) = pick_mouse_path(&devices, saved) else {
             bail!("no mouse found (need read access to /dev/input: join the `input` group)");
         };
-        let device = Device::open(&path)?;
+        let device = Device::open(&path)
+            .map_err(|err| anyhow::anyhow!("cannot open {}: {err}", path.display()))?;
         return Ok((path, device));
     };
 
@@ -108,10 +129,10 @@ pub fn open_mouse(spec: Option<&str>) -> Result<(PathBuf, Device)> {
     let needle = spec.to_lowercase();
     let matches: Vec<MouseInfo> = list_devices()
         .into_iter()
-        .filter(|info| info.name.to_lowercase().contains(&needle))
+        .filter(|info| info.is_mouse && info.name.to_lowercase().contains(&needle))
         .collect();
     match matches.as_slice() {
-        [] => bail!("no input device name contains {spec:?} (try --list)"),
+        [] => bail!("no mouse name contains {spec:?} (try --list)"),
         [one] => Ok((one.path.clone(), Device::open(&one.path)?)),
         many => {
             let paths: Vec<String> = many
@@ -120,5 +141,76 @@ pub fn open_mouse(spec: Option<&str>) -> Result<(PathBuf, Device)> {
                 .collect();
             bail!("{spec:?} is ambiguous: {}", paths.join(", "));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mouse(path: &str, name: &str) -> MouseInfo {
+        MouseInfo {
+            path: PathBuf::from(path),
+            name: name.to_string(),
+            is_mouse: true,
+        }
+    }
+
+    #[test]
+    fn saved_mouse_matches_path_and_name() {
+        let devices = vec![
+            mouse("/dev/input/event1", "Mouse A"),
+            mouse("/dev/input/event2", "Mouse B"),
+        ];
+        assert_eq!(
+            pick_mouse_path(&devices, Some(("/dev/input/event2", "Mouse B"))),
+            Some(PathBuf::from("/dev/input/event2"))
+        );
+    }
+
+    #[test]
+    fn saved_mouse_finds_unique_name_at_new_event_path() {
+        let devices = vec![
+            mouse("/dev/input/event1", "Mouse A"),
+            mouse("/dev/input/event2", "Mouse B"),
+        ];
+        assert_eq!(
+            pick_mouse_path(&devices, Some(("/dev/input/event99", "Mouse B"))),
+            Some(PathBuf::from("/dev/input/event2"))
+        );
+    }
+
+    #[test]
+    fn mismatched_saved_mouse_falls_back_to_default() {
+        let devices = vec![
+            mouse("/dev/input/event1", "Mouse A"),
+            mouse("/dev/input/event2", "Mouse B"),
+        ];
+        // Name matches another device at a different path, so that device wins.
+        assert_eq!(
+            pick_mouse_path(&devices, Some(("/dev/input/event1", "Mouse B"))),
+            Some(PathBuf::from("/dev/input/event2"))
+        );
+        // Path exists but name mismatches and the saved name is gone: auto-pick.
+        assert_eq!(
+            pick_mouse_path(&devices, Some(("/dev/input/event1", "Gone"))),
+            Some(PathBuf::from("/dev/input/event1"))
+        );
+        assert_eq!(
+            pick_mouse_path(&devices, Some(("/dev/input/event99", "Gone"))),
+            Some(PathBuf::from("/dev/input/event1"))
+        );
+    }
+
+    #[test]
+    fn ambiguous_saved_name_falls_back_to_default() {
+        let devices = vec![
+            mouse("/dev/input/event1", "Same Mouse"),
+            mouse("/dev/input/event2", "Same Mouse"),
+        ];
+        assert_eq!(
+            pick_mouse_path(&devices, Some(("/dev/input/event99", "Same Mouse"))),
+            Some(PathBuf::from("/dev/input/event1"))
+        );
     }
 }

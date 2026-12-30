@@ -136,12 +136,13 @@ struct Run {
     lines: mpsc::Receiver<String>,
 }
 
-fn spawn_m2j(mouse_path: &Path, config_path: &Path, extra: &[&str]) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m2j"))
-        .arg("--device")
-        .arg(mouse_path)
-        .arg("--config")
-        .arg(config_path)
+fn spawn_m2j(device: Option<&Path>, config_path: &Path, extra: &[&str]) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_m2j"));
+    command.arg("--config").arg(config_path);
+    if let Some(device) = device {
+        command.arg("--device").arg(device);
+    }
+    let mut child = command
         .args(extra)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -268,7 +269,7 @@ polling_hz = 500
 "#,
     );
 
-    let run = spawn_m2j(&mouse_path, &config.path, &[]);
+    let run = spawn_m2j(Some(&mouse_path), &config.path, &[]);
     let (joystick, rx, reader) = joystick_reader();
 
     // The Xbox 360 identity is what makes SDL/Steam recognise it as a gamepad.
@@ -358,7 +359,7 @@ polling_hz = 500
 "#,
     );
 
-    let run = spawn_m2j(&mouse_path, &config.path, &[]);
+    let run = spawn_m2j(Some(&mouse_path), &config.path, &[]);
     let (_, rx, reader) = joystick_reader();
 
     // Partial combo does nothing.
@@ -407,7 +408,7 @@ polling_hz = 60
 "#,
     );
 
-    let run = spawn_m2j(&mouse_path, &config.path, &[]);
+    let run = spawn_m2j(Some(&mouse_path), &config.path, &[]);
     let (_, rx, reader) = joystick_reader();
 
     mouse.emit(&[key_event(KeyCode::BTN_SIDE, 1)]).unwrap();
@@ -438,7 +439,7 @@ polling_hz = 500
 "#,
     );
 
-    let mut run = spawn_m2j(&mouse_path, &config.path, &[]);
+    let mut run = spawn_m2j(Some(&mouse_path), &config.path, &[]);
     let (_, rx, reader) = joystick_reader();
 
     mouse.emit(&[key_event(KeyCode::BTN_SIDE, 1)]).unwrap();
@@ -463,6 +464,49 @@ polling_hz = 500
         );
         thread::sleep(Duration::from_millis(20));
     }
+
+    drop(run);
+    let _ = reader.join();
+}
+
+#[test]
+fn saved_mouse_is_remembered_and_name_checked() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (mouse_path, mut mouse) = fake_mouse();
+    let config = TempConfig::new(
+        r#"
+trigger = "BTN_SIDE"
+trigger_mode = "toggle"
+coupled = false
+sensitivity_x = 2.0
+sensitivity_y = 2.0
+polling_hz = 500
+
+[mouse]
+path = "/dev/input/m2j-stale-event"
+name = "M2J Test Mouse"
+"#,
+    );
+
+    // No --device: the stale path is ignored but the saved name finds this fake mouse.
+    let run = spawn_m2j(None, &config.path, &[]);
+    let (_, rx, reader) = joystick_reader();
+    expect_line(&run.lines, &mouse_path.display().to_string());
+
+    let saved = std::fs::read_to_string(&config.path).unwrap();
+    assert!(
+        saved.contains(&format!("path = \"{}\"", mouse_path.display())),
+        "saved config did not update the mouse path:\n{saved}"
+    );
+    assert!(saved.contains("name = \"M2J Test Mouse\""));
+
+    mouse.emit(&[key_event(KeyCode::BTN_SIDE, 1)]).unwrap();
+    expect_line(&run.lines, "active");
+    mouse.emit(&[key_event(KeyCode::BTN_SIDE, 0)]).unwrap();
+    mouse
+        .emit(&[axis_event(RelativeAxisCode::REL_X, 10)])
+        .unwrap();
+    expect_event(&rx, EventType::ABSOLUTE, AbsoluteAxisCode::ABS_X.0, 320);
 
     drop(run);
     let _ = reader.join();

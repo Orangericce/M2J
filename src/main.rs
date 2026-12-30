@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use evdev::uinput::VirtualDevice;
 use evdev::{AbsoluteAxisCode, Device, EventSummary, EventType, InputEvent, KeyCode};
 
-use crate::config::{Config, TriggerMode};
+use crate::config::{Config, SavedMouse, TriggerMode};
 use crate::mapping::Stick;
 use crate::trigger::{Trigger, combo_complete};
 
@@ -26,21 +26,21 @@ USAGE:
 
 OPTIONS:
     -l, --list                     List input devices and exit
-    -d, --device <PATH|NAME>       Mouse to grab (default: external mouse, else first mouse)
+    -d, --device <PATH|NAME>       Mouse to grab (default: last selected mouse, else auto-pick)
     -c, --config <PATH>            Config file (default: ~/.config/m2j/config.toml)
     -s, --sensitivity <F>          Override sensitivity for both axes, > 0
-        --trigger <COMBO>          Trigger keys, e.g. BTN_SIDE or KEY_LEFTALT+BTN_SIDE
+        --trigger <COMBO>          Trigger keys, e.g. KEY_LEFTALT+KEY_SPACE or BTN_SIDE
         --trigger-mode <MODE>      toggle (default) or hold
         --preset <NAME>            Load a named preset from the config file
         --save-preset <NAME>       Save the effective settings as a named preset and exit
         --import-preset <FILE>     Import a settings TOML file as a preset named after its file and exit
     -h, --help                     Show this help
 
-The config file holds every setting (trigger, trigger_mode, coupled, center_speed,
-sensitivity_x/y, deadzone, invert_x/y, smoothing, polling_hz) and named presets.
-The default trigger is BTN_SIDE. The joystick is created at startup; the mouse stays free
-until the trigger activates it, then is grabbed and re-centered on every deactivation.
-Ctrl+C quits and releases everything.
+The config file holds every setting (trigger, trigger_mode, coupled, center_speed_x/y,
+sensitivity_x/y, deadzone, invert_x/y, smoothing, polling_hz), the last selected mouse and
+named presets. The default trigger is KEY_LEFTALT+KEY_SPACE. The joystick is created at
+startup; the mouse stays free until the trigger activates it, then is grabbed and
+re-centered on every deactivation. Ctrl+C quits and releases everything.
 ";
 
 struct Args {
@@ -122,9 +122,25 @@ fn run() -> Result<()> {
     }
 
     let trigger = Trigger::parse(&settings.trigger)?;
-    let (mouse_path, mut mouse) = capture::open_mouse(args.device.as_deref())?;
+    let saved_mouse = config
+        .mouse
+        .as_ref()
+        .map(|saved| (saved.path.as_str(), saved.name.as_str()));
+    let (mouse_path, mut mouse) = capture::open_mouse(args.device.as_deref(), saved_mouse)?;
     let mouse_name = mouse.name().unwrap_or("(unknown)").to_string();
     println!("mouse:    {} ({mouse_name})", mouse_path.display());
+
+    let canonical_path = std::fs::canonicalize(&mouse_path).unwrap_or_else(|_| mouse_path.clone());
+    let selection = SavedMouse {
+        path: canonical_path.to_string_lossy().into_owned(),
+        name: mouse_name,
+    };
+    if config.mouse.as_ref() != Some(&selection) {
+        config.mouse = Some(selection);
+        config
+            .save(&config_path)
+            .with_context(|| format!("cannot save mouse selection to {}", config_path.display()))?;
+    }
 
     let mut watchers = capture::open_trigger_devices(&mouse_path, trigger.keys());
     let mut joystick = output::create_joystick()?;

@@ -41,7 +41,8 @@ that draws nothing when idle.
   gamepad
 - Mouse buttons mapped to Xbox buttons (LMB = A, RMB = B, MMB = X, side = Y, extra = LB);
   trigger keys are reserved and not forwarded as joystick buttons
-- Coupled (stick returns to center at *Center speed*) / Uncoupled (stays where you left it)
+- Coupled (stick returns to center at *Center speed*, X/Y adjustable separately) / Uncoupled
+  (stays where you left it)
 - Trigger toggle: Toggle (press on / press off) or Hold (on while held), any key/mouse button/combo
 - Sensitivity X / Y (default 1.0) with optional Per-axis sensitivity
 - Deadzone, Invert X / Invert Y, Smoothing, Polling rate (default 500 Hz), TOML config, presets
@@ -83,17 +84,18 @@ sudo usermod -aG input $USER   # log out/in afterwards
 git clone git@github.com:Orangericce/M2J.git
 cd M2J
 cargo run --release -- --list        # list input devices, marks the mouse that will be used
-cargo run --release                  # wait for the trigger, then grab the default mouse
+cargo run --release                  # use the remembered mouse (or auto-pick), wait for the trigger
 ```
 
 On first run the config file is created at `~/.config/m2j/config.toml` (or
 `$XDG_CONFIG_HOME/m2j/config.toml`) with every setting at its default:
 
 ```toml
-trigger = "BTN_SIDE"
+trigger = "KEY_LEFTALT+KEY_SPACE"
 trigger_mode = "toggle"   # toggle | hold
 coupled = true
-center_speed = 0.04
+center_speed_x = 0.04
+center_speed_y = 0.04
 sensitivity_x = 1.0
 sensitivity_y = 1.0
 deadzone = 0.0
@@ -103,7 +105,21 @@ smoothing = 0.0
 polling_hz = 500
 ```
 
-- **trigger**: one evdev key name or a `+` combo, e.g. `BTN_SIDE`,
+The selected mouse is remembered in the same config file (not part of presets):
+
+```toml
+[mouse]
+path = "/dev/input/event9"
+name = "Compx VXE NordicMouse 1K Dongle"
+```
+
+On launch, M2J uses the saved path only if that device still exists, is a mouse, and its name
+matches. If the path is stale but a unique mouse with the saved name is connected at a new event
+path, that mouse is used and the saved path updated; otherwise it auto-picks a mouse and saves
+it. `--device` overrides and updates the saved selection. (The Phase 3 UI will show
+"Choose device" when no selection resolves; no dropdown exists yet.)
+
+- **trigger**: one evdev key name or a `+` combo, e.g. `KEY_LEFTALT+KEY_SPACE`,
   `KEY_LEFTALT+BTN_SIDE`, `KEY_F13`. Keyboard keys, mouse buttons and combos across devices
   are watched through evdev, so the trigger works on any compositor. The trigger press also
   reaches the focused app (pick one your games don't use) and trigger keys are not forwarded
@@ -112,8 +128,9 @@ polling_hz = 500
   active only while the trigger combo is held.
 - **coupled**: `true` springs the stick back toward center at `center_speed` while active;
   `false` holds the stick where you left it. Deactivation always recenters.
-- **center_speed**: fraction of remaining deflection removed per 60 Hz reference tick
-  (0..1, default 0.04). Scaled for `polling_hz`, so feel does not change with polling rate.
+- **center_speed_x / center_speed_y**: fraction of remaining deflection removed per 60 Hz
+  reference tick (0..1, default 0.04 each). Scaled for `polling_hz`, so feel does not change
+  with polling rate. Existing configs with the old single `center_speed` are migrated to both.
 - **deadzone**: fraction of full axis ignored around center (0..0.95, default 0), with the
   remaining range rescaled.
 - **smoothing**: fraction of previous output retained per 60 Hz reference tick
