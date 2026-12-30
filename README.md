@@ -3,16 +3,15 @@
 Turn your mouse into a virtual joystick on Linux, so it can be used as a flight stick in games
 like DCS — and any other game that reads joystick input, including Steam (native and Proton).
 
-**Status: pre-alpha.** The project is being set up; nothing is implemented yet. See [Roadmap](#roadmap).
+**Status: pre-alpha.** Phase 1 (input pipeline proof) is being built. See [Roadmap](#roadmap).
 
 ## Goals
 
 - **Real joystick output**: the mouse becomes a virtual joystick device (`/dev/input/js*`) that
   every game and Steam recognizes — no per-game plugins, no X11-only tricks.
-- **Extremely lightweight**: minimal RAM, CPU, GPU and disk usage. Idle cost of a background
-  daemon, not a compositor.
+- **As lightweight as possible** — but never at the expense of features or UI quality/smoothness.
 - **Native Linux, Wayland-first**: works under Hyprland, GNOME Wayland, KDE and X11 alike.
-- **Configurable**: response curves, deadzones, sensitivity, axis assignment.
+- **Configurable**: sensitivity, deadzone, centering, trigger, presets.
 
 ## How it works
 
@@ -20,15 +19,46 @@ M2J reads raw mouse events from the kernel input layer (evdev) and re-emits them
 joystick (uinput):
 
 ```
-physical mouse ──evdev grab──▶ M2J ──mapping/curves──▶ uinput virtual joystick ──▶ game / Steam
+physical mouse ──evdev grab──▶ M2J ──mapping──▶ uinput virtual joystick ──▶ game / Steam
 ```
 
 Because it operates below the display server, it is compositor-agnostic — Hyprland quirks with
-window resizing affect only the UI layer, never the input pipeline. While M2J holds the mouse,
-events are captured exclusively (the cursor stops moving your desktop) until you toggle back.
+window resizing affect only the UI layer, never the input pipeline.
+
+A **trigger** (any key, mouse button or combo, captured in the app) toggles joystick mode from
+anywhere — even while unfocused — via an evdev watcher, so it works on every compositor. In
+joystick mode the mouse is grabbed exclusively (the cursor stops moving) and its motion becomes
+joystick deflection: mouse down = stick back, left/right natural. Deactivating re-centers the stick.
 
 The UI is built with [Rune](https://github.com/anomalyco/rune), a GPU-rendered Rust UI framework
-that draws nothing when idle — 0% GPU while the overlay is hidden.
+that draws nothing when idle.
+
+## Features (planned, settled)
+
+**Joystick behaviour**
+- Coupled (stick returns to center at *Center speed*) / Uncoupled (stays where you left it)
+- Trigger toggle: Toggle (press on / press off) or Hold (on while held)
+- Sensitivity X / Y (default 1.0) with optional Per-axis sensitivity
+- Deadzone, Invert X / Invert Y, Smoothing, Polling rate (default 500 Hz)
+- Deactivating returns the stick to center
+
+**UI**
+- Live joystick visualizer, always shown while the window is visible
+- Settings and trigger capture widget ("set trigger": press any key, mouse button or combo)
+- Presets: named, saved/loaded, import; all settings included
+- Every setting auto-saved and restored on next launch
+
+**Quality of life**
+- Minimize to tray; tray menu (Show / Toggle joystick mode / Quit) and state icon
+- Start minimized to tray; Launch at login (XDG autostart, works across desktops)
+- Single instance
+- Crash-safe: grab and virtual device die with the process
+- Mouse disconnect → joystick mode deactivates automatically
+
+**Parked for later**
+- Response curve (exponent)
+- Mouse buttons → joystick buttons
+- Per-app auto preset, preset export, CLI verbs, packaging (AUR), UI layout/look
 
 ## Requirements (Arch Linux)
 
@@ -36,12 +66,13 @@ that draws nothing when idle — 0% GPU while the overlay is hidden.
 sudo pacman -S --needed rust base-devel
 ```
 
-Access to uinput requires a udev rule (planned to ship with the repo). Membership in the `input`
-group is needed to read mouse devices.
+Reading input devices and writing `/dev/uinput` requires membership in the `input` group:
+
+```
+sudo usermod -aG input $USER   # log out/in afterwards
+```
 
 ## Usage
-
-Not implemented yet — this is the intended usage once the skeleton exists:
 
 ```
 git clone git@github.com:Orangericce/M2J.git
@@ -49,22 +80,25 @@ cd M2J
 cargo run --release
 ```
 
+Not usable yet — the UI arrives in Phase 3. Phase 1 exposes a headless CLI (`--list`, `--device`,
+`--sensitivity`).
+
 ## Roadmap
 
-- [x] Repository setup
-- [ ] Cargo workspace skeleton with Rune
-- [ ] Mouse capture (evdev, exclusive grab)
-- [ ] Virtual joystick output (uinput)
-- [ ] Axis mapping: curves, deadzones, sensitivity
-- [ ] Rune UI (config / overlay)
-- [ ] Hyprland polish (floating rules, resize quirks)
-- [ ] udev rule + packaging (AUR)
+- [x] Repository setup (README, license)
+- [ ] Phase 1 — headless pipeline proof: evdev mouse → uinput joystick, `evtest`/Steam/War Thunder see it
+- [ ] Phase 2 — behaviour core: trigger, toggle/hold, coupled/uncoupled + center speed, deadzone,
+      sensitivity, invert, smoothing, polling rate, TOML config, presets
+- [ ] Phase 3 — Rune UI: visualizer, settings, trigger capture widget, preset manager
+- [ ] Phase 4 — tray, launch at login, Hyprland polish, udev rule, packaging (AUR)
 - [ ] First release
 
 ## Notes
 
 - DCS World on Linux runs through Proton; Proton games see uinput joysticks like any real stick.
 - Steam: virtual joysticks appear under "Detected controllers" and work with any Steam Input title.
+- Trigger detection is an evdev watcher, so the trigger combo also reaches the focused app when
+  pressed — pick a combo your games don't use.
 
 ## License
 
