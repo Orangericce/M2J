@@ -9,14 +9,13 @@ pub const AXIS_MAX: i32 = 32767;
 /// Axis units per mouse count at sensitivity 1.0 — 2048 counts ≈ full deflection.
 const UNITS_PER_COUNT: f64 = 16.0;
 
-/// Mouse buttons mapped to joystick buttons while joystick mode is active.
-/// (Also what makes udev classify the virtual device as a joystick.)
+/// Mouse buttons mapped to buttons on the emulated Xbox 360 pad.
 pub const BUTTON_MAP: [(KeyCode, KeyCode); 5] = [
-    (KeyCode::BTN_LEFT, KeyCode::BTN_TRIGGER),
-    (KeyCode::BTN_RIGHT, KeyCode::BTN_THUMB),
-    (KeyCode::BTN_MIDDLE, KeyCode::BTN_THUMB2),
-    (KeyCode::BTN_SIDE, KeyCode::BTN_TOP),
-    (KeyCode::BTN_EXTRA, KeyCode::BTN_TOP2),
+    (KeyCode::BTN_LEFT, KeyCode::BTN_SOUTH),
+    (KeyCode::BTN_RIGHT, KeyCode::BTN_EAST),
+    (KeyCode::BTN_MIDDLE, KeyCode::BTN_NORTH),
+    (KeyCode::BTN_SIDE, KeyCode::BTN_WEST),
+    (KeyCode::BTN_EXTRA, KeyCode::BTN_TL),
 ];
 
 pub fn joystick_button(mouse_button: KeyCode) -> Option<KeyCode> {
@@ -93,14 +92,8 @@ mod tests {
 
     #[test]
     fn buttons_map_to_joystick_buttons() {
-        assert_eq!(
-            joystick_button(KeyCode::BTN_LEFT),
-            Some(KeyCode::BTN_TRIGGER)
-        );
-        assert_eq!(
-            joystick_button(KeyCode::BTN_RIGHT),
-            Some(KeyCode::BTN_THUMB)
-        );
+        assert_eq!(joystick_button(KeyCode::BTN_LEFT), Some(KeyCode::BTN_SOUTH));
+        assert_eq!(joystick_button(KeyCode::BTN_RIGHT), Some(KeyCode::BTN_EAST));
         assert_eq!(joystick_button(KeyCode::KEY_A), None);
     }
 }

@@ -24,7 +24,7 @@ OPTIONS:
     -h, --help                 Show this help
 
 While running, the mouse is grabbed: the cursor stops moving and its motion and buttons
-become a virtual joystick named \"M2J Virtual Joystick\". Press Ctrl+C to stop.
+become a virtual joystick named \"M2J Virtual Joystick\" (Xbox 360 compatible). Press Ctrl+C to stop.
 ";
 
 struct Args {

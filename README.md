@@ -36,7 +36,9 @@ that draws nothing when idle.
 ## Features (planned, settled)
 
 **Joystick behaviour**
-- Mouse buttons mapped to joystick buttons (LMB = trigger, RMB = thumb, MMB = thumb 2, side = top/top 2)
+- Identifies as an Xbox 360 controller (`045e:028e`) so SDL, Steam and games recognise it as a
+  gamepad
+- Mouse buttons mapped to Xbox buttons (LMB = A, RMB = B, MMB = X, side = Y, extra = LB)
 - Coupled (stick returns to center at *Center speed*) / Uncoupled (stays where you left it)
 - Trigger toggle: Toggle (press on / press off) or Hold (on while held)
 - Sensitivity X / Y (default 1.0) with optional Per-axis sensitivity
@@ -84,15 +86,16 @@ cargo run --release                  # grab the default mouse and emit a virtual
 
 Headless core options (Phase 1): `--list`, `--device <PATH|NAME>`, `--sensitivity <F>` (default
 1.0), `--help`. While running, the mouse is grabbed — the cursor stops moving and its motion and
-buttons drive a virtual joystick named **M2J Virtual Joystick** (`evtest` or a game will see it).
-Ctrl+C releases the mouse. The windowed UI arrives in Phase 3.
+buttons drive a virtual joystick named **M2J Virtual Joystick**, presenting itself to SDL/Steam as
+an Xbox 360 controller (`evtest` or a game will see it). Ctrl+C releases the mouse. The windowed UI
+arrives in Phase 3.
 
 ## Roadmap
 
 - [x] Repository setup (README, license)
 - [x] Phase 1 — headless pipeline proof: evdev mouse → uinput joystick (axis + buttons, udev-tagged
-      joystick, fake-mouse end-to-end test). Verified with `evtest`-level tooling; Steam/War
-      Thunder check is manual
+      joystick, fake-mouse end-to-end test). Steam detects and opens it as an Xbox 360 controller;
+      in-game War Thunder check is manual
 - [ ] Phase 2 — behaviour core: trigger, toggle/hold, coupled/uncoupled + center speed, deadzone,
       sensitivity, invert, smoothing, polling rate, TOML config, presets
 - [ ] Phase 3 — Rune UI: visualizer, settings, trigger capture widget, preset manager

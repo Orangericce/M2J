@@ -83,14 +83,20 @@ fn axis_event(axis: RelativeAxisCode, delta: i32) -> InputEvent {
     InputEvent::new(EventType::RELATIVE.0, axis.0, delta)
 }
 
-fn expect_abs(rx: &mpsc::Receiver<InputEvent>, axis: AbsoluteAxisCode, value: i32) {
+fn expect_event(rx: &mpsc::Receiver<InputEvent>, event_type: EventType, code: u16, value: i32) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(remaining) {
-            Ok(event) if event.code() == axis.0 && event.value() == value => return,
+            Ok(event)
+                if event.event_type() == event_type
+                    && event.code() == code
+                    && event.value() == value =>
+            {
+                return;
+            }
             Ok(_) => {}
-            Err(err) => panic!("expected ABS {axis:?} = {value}: {err}"),
+            Err(err) => panic!("expected {event_type:?} code {code:#x} = {value}: {err}"),
         }
     }
 }
@@ -115,6 +121,10 @@ fn mouse_motion_becomes_joystick_deflection() {
     let (joystick_path, joystick) =
         wait_open_device(JOYSTICK_NAME, Duration::from_secs(5)).expect("m2j created no joystick");
 
+    // The Xbox 360 identity is what makes SDL/Steam recognise it as a gamepad.
+    let id = joystick.input_id();
+    assert_eq!((id.vendor(), id.product()), (0x045e, 0x028e));
+
     // udev must tag it as a joystick, otherwise Steam/games won't treat it as one.
     let udevadm = Command::new("udevadm")
         .args(["info", "--query=property", "--name"])
@@ -132,7 +142,7 @@ fn mouse_motion_becomes_joystick_deflection() {
         let mut joystick = joystick;
         while let Ok(events) = joystick.fetch_events() {
             for event in events {
-                if event.event_type() == EventType::ABSOLUTE && tx.send(event).is_err() {
+                if tx.send(event).is_err() {
                     return;
                 }
             }
@@ -143,19 +153,25 @@ fn mouse_motion_becomes_joystick_deflection() {
     mouse
         .emit(&[axis_event(RelativeAxisCode::REL_X, 10)])
         .unwrap();
-    expect_abs(&rx, AbsoluteAxisCode::ABS_X, 320);
+    expect_event(&rx, EventType::ABSOLUTE, AbsoluteAxisCode::ABS_X.0, 320);
 
     // mouse down = stick back; 5 counts * 16 * 2 = 160
     mouse
         .emit(&[axis_event(RelativeAxisCode::REL_Y, 5)])
         .unwrap();
-    expect_abs(&rx, AbsoluteAxisCode::ABS_Y, 160);
+    expect_event(&rx, EventType::ABSOLUTE, AbsoluteAxisCode::ABS_Y.0, 160);
 
     // accumulated movement: 320 + 5 * 16 * 2 = 480
     mouse
         .emit(&[axis_event(RelativeAxisCode::REL_X, 5)])
         .unwrap();
-    expect_abs(&rx, AbsoluteAxisCode::ABS_X, 480);
+    expect_event(&rx, EventType::ABSOLUTE, AbsoluteAxisCode::ABS_X.0, 480);
+
+    // LMB becomes the pad's A button
+    mouse
+        .emit(&[InputEvent::new(EventType::KEY.0, KeyCode::BTN_LEFT.0, 1)])
+        .unwrap();
+    expect_event(&rx, EventType::KEY, KeyCode::BTN_SOUTH.0, 1);
 
     drop(child); // kills m2j -> ungrab + virtual device removed
     let _ = reader.join();
