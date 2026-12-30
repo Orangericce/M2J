@@ -3,7 +3,7 @@
 Turn your mouse into a virtual joystick on Linux, so it can be used as a flight stick in games
 like DCS — and any other game that reads joystick input, including Steam (native and Proton).
 
-**Status: pre-alpha.** Phase 1 (input pipeline proof) is being built. See [Roadmap](#roadmap).
+**Status: pre-alpha.** Phase 1 (headless input pipeline) works. See [Roadmap](#roadmap).
 
 ## Goals
 
@@ -36,6 +36,7 @@ that draws nothing when idle.
 ## Features (planned, settled)
 
 **Joystick behaviour**
+- Mouse buttons mapped to joystick buttons (LMB = trigger, RMB = thumb, MMB = thumb 2, side = top/top 2)
 - Coupled (stick returns to center at *Center speed*) / Uncoupled (stays where you left it)
 - Trigger toggle: Toggle (press on / press off) or Hold (on while held)
 - Sensitivity X / Y (default 1.0) with optional Per-axis sensitivity
@@ -57,7 +58,7 @@ that draws nothing when idle.
 
 **Parked for later**
 - Response curve (exponent)
-- Mouse buttons → joystick buttons
+- Configurable button mapping
 - Per-app auto preset, preset export, CLI verbs, packaging (AUR), UI layout/look
 
 ## Requirements (Arch Linux)
@@ -77,16 +78,21 @@ sudo usermod -aG input $USER   # log out/in afterwards
 ```
 git clone git@github.com:Orangericce/M2J.git
 cd M2J
-cargo run --release
+cargo run --release -- --list        # list input devices, marks the mouse that will be used
+cargo run --release                  # grab the default mouse and emit a virtual joystick
 ```
 
-Not usable yet — the UI arrives in Phase 3. Phase 1 exposes a headless CLI (`--list`, `--device`,
-`--sensitivity`).
+Headless core options (Phase 1): `--list`, `--device <PATH|NAME>`, `--sensitivity <F>` (default
+1.0), `--help`. While running, the mouse is grabbed — the cursor stops moving and its motion and
+buttons drive a virtual joystick named **M2J Virtual Joystick** (`evtest` or a game will see it).
+Ctrl+C releases the mouse. The windowed UI arrives in Phase 3.
 
 ## Roadmap
 
 - [x] Repository setup (README, license)
-- [ ] Phase 1 — headless pipeline proof: evdev mouse → uinput joystick, `evtest`/Steam/War Thunder see it
+- [x] Phase 1 — headless pipeline proof: evdev mouse → uinput joystick (axis + buttons, udev-tagged
+      joystick, fake-mouse end-to-end test). Verified with `evtest`-level tooling; Steam/War
+      Thunder check is manual
 - [ ] Phase 2 — behaviour core: trigger, toggle/hold, coupled/uncoupled + center speed, deadzone,
       sensitivity, invert, smoothing, polling rate, TOML config, presets
 - [ ] Phase 3 — Rune UI: visualizer, settings, trigger capture widget, preset manager

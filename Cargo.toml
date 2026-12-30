@@ -1,0 +1,10 @@
+[package]
+name = "m2j"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Mouse to virtual joystick for Linux"
+
+[dependencies]
+anyhow = "1"
+evdev = "0.13"
