@@ -1,0 +1,8 @@
+# Rust
+/target
+
+# Editor & OS junk
+.idea/
+.vscode/
+*.swp
+.DS_Store
