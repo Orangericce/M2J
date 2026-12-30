@@ -1,5 +1,10 @@
 # AGENTS.md
 
+## Reporting commits and pushes
+
+Always tell the user explicitly whenever you commit and/or push changes (include the commit hash
+and whether the push succeeded).
+
 ## Web research (project-specific)
 
 For this project, the local Magnitude fallback in the global web-research rule is
