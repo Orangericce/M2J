@@ -1,6 +1,6 @@
 //! Finding and reading physical mice through evdev.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use evdev::{Device, KeyCode, RelativeAxisCode};
@@ -59,6 +59,30 @@ pub fn default_mouse_path(devices: &[MouseInfo]) -> Option<PathBuf> {
         .filter(|info| info.is_mouse)
         .find(|info| external.contains(&info.path));
     Some(preferred.unwrap_or(first).path.clone())
+}
+
+fn same_device(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Opens every other input device that can produce one of the trigger keys, so keyboard
+/// triggers and mouse+keyboard combos work without hardcoding device names.
+pub fn open_trigger_devices(mouse_path: &Path, keys: &[KeyCode]) -> Vec<Device> {
+    evdev::enumerate()
+        .filter(|(path, _)| !same_device(path, mouse_path))
+        .filter(|(_, device)| {
+            device
+                .supported_keys()
+                .is_some_and(|supported| keys.iter().any(|key| supported.contains(*key)))
+        })
+        .map(|(_, device)| device)
+        .collect()
 }
 
 /// Opens the requested mouse: a `/dev/input/eventN` path, or the single device whose name

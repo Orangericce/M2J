@@ -3,7 +3,8 @@
 Turn your mouse into a virtual joystick on Linux, so it can be used as a flight stick in games
 like DCS — and any other game that reads joystick input, including Steam (native and Proton).
 
-**Status: pre-alpha.** Phase 1 (headless input pipeline) works. See [Roadmap](#roadmap).
+**Status: pre-alpha.** Phases 1–2 (headless input pipeline and behaviour core) work and are
+covered by unit and fake-device tests. The windowed UI arrives in Phase 3. See [Roadmap](#roadmap).
 
 ## Goals
 
@@ -35,15 +36,16 @@ that draws nothing when idle.
 
 ## Features (planned, settled)
 
-**Joystick behaviour**
+**Joystick behaviour (headless core done in Phase 2)**
 - Identifies as an Xbox 360 controller (`045e:028e`) so SDL, Steam and games recognise it as a
   gamepad
-- Mouse buttons mapped to Xbox buttons (LMB = A, RMB = B, MMB = X, side = Y, extra = LB)
+- Mouse buttons mapped to Xbox buttons (LMB = A, RMB = B, MMB = X, side = Y, extra = LB);
+  trigger keys are reserved and not forwarded as joystick buttons
 - Coupled (stick returns to center at *Center speed*) / Uncoupled (stays where you left it)
-- Trigger toggle: Toggle (press on / press off) or Hold (on while held)
+- Trigger toggle: Toggle (press on / press off) or Hold (on while held), any key/mouse button/combo
 - Sensitivity X / Y (default 1.0) with optional Per-axis sensitivity
-- Deadzone, Invert X / Invert Y, Smoothing, Polling rate (default 500 Hz)
-- Deactivating returns the stick to center
+- Deadzone, Invert X / Invert Y, Smoothing, Polling rate (default 500 Hz), TOML config, presets
+- Deactivating returns the stick to center; mouse disconnect deactivates automatically
 
 **UI**
 - Live joystick visualizer, always shown while the window is visible
@@ -81,14 +83,52 @@ sudo usermod -aG input $USER   # log out/in afterwards
 git clone git@github.com:Orangericce/M2J.git
 cd M2J
 cargo run --release -- --list        # list input devices, marks the mouse that will be used
-cargo run --release                  # grab the default mouse and emit a virtual joystick
+cargo run --release                  # wait for the trigger, then grab the default mouse
 ```
 
-Headless core options (Phase 1): `--list`, `--device <PATH|NAME>`, `--sensitivity <F>` (default
-1.0), `--help`. While running, the mouse is grabbed — the cursor stops moving and its motion and
-buttons drive a virtual joystick named **M2J Virtual Joystick**, presenting itself to SDL/Steam as
-an Xbox 360 controller (`evtest` or a game will see it). Ctrl+C releases the mouse. The windowed UI
-arrives in Phase 3.
+On first run the config file is created at `~/.config/m2j/config.toml` (or
+`$XDG_CONFIG_HOME/m2j/config.toml`) with every setting at its default:
+
+```toml
+trigger = "BTN_SIDE"
+trigger_mode = "toggle"   # toggle | hold
+coupled = true
+center_speed = 0.04
+sensitivity_x = 1.0
+sensitivity_y = 1.0
+deadzone = 0.0
+invert_x = false
+invert_y = false
+smoothing = 0.0
+polling_hz = 500
+```
+
+- **trigger**: one evdev key name or a `+` combo, e.g. `BTN_SIDE`,
+  `KEY_LEFTALT+BTN_SIDE`, `KEY_F13`. Keyboard keys, mouse buttons and combos across devices
+  are watched through evdev, so the trigger works on any compositor. The trigger press also
+  reaches the focused app (pick one your games don't use) and trigger keys are not forwarded
+  as joystick buttons.
+- **trigger_mode**: `toggle` activates on press and deactivates on the next press; `hold` is
+  active only while the trigger combo is held.
+- **coupled**: `true` springs the stick back toward center at `center_speed` while active;
+  `false` holds the stick where you left it. Deactivation always recenters.
+- **center_speed**: fraction of remaining deflection removed per 60 Hz reference tick
+  (0..1, default 0.04). Scaled for `polling_hz`, so feel does not change with polling rate.
+- **deadzone**: fraction of full axis ignored around center (0..0.95, default 0), with the
+  remaining range rescaled.
+- **smoothing**: fraction of previous output retained per 60 Hz reference tick
+  (0..<1, 0 = off; higher is smoother).
+- **polling_hz**: timer-driven output/centering rate, 1..1000 Hz (default 500).
+
+Headless core options: `--list`, `--device <PATH|NAME>`, `--config <PATH>`,
+`--sensitivity <F>` (overrides both axes), `--trigger <COMBO>`, `--trigger-mode <toggle|hold>`,
+`--preset <NAME>`, `--save-preset <NAME>`, `--import-preset <FILE>`, `--help`.
+
+Presets are stored under `[presets.<name>]` in the config file and include all settings.
+`--save-preset <NAME>` saves the effective settings (config/preset plus CLI overrides) and
+exits; `--import-preset <FILE>` imports a settings TOML file as a preset named after its file
+stem and exits; `--preset <NAME>` loads one for the run. Press Ctrl+C to quit and release
+everything. The windowed UI arrives in Phase 3.
 
 ## Roadmap
 
@@ -96,8 +136,9 @@ arrives in Phase 3.
 - [x] Phase 1 — headless pipeline proof: evdev mouse → uinput joystick (axis + buttons, udev-tagged
       joystick, fake-mouse end-to-end test). Steam detects and opens it as an Xbox 360 controller;
       in-game War Thunder check is manual
-- [ ] Phase 2 — behaviour core: trigger, toggle/hold, coupled/uncoupled + center speed, deadzone,
-      sensitivity, invert, smoothing, polling rate, TOML config, presets
+- [x] Phase 2 — behaviour core: trigger, toggle/hold, coupled/uncoupled + center speed, deadzone,
+      sensitivity, invert, smoothing, polling rate, TOML config, presets (unit + fake-device
+      tests; manual in-game check pending)
 - [ ] Phase 3 — Rune UI: visualizer, settings, trigger capture widget, preset manager
 - [ ] Phase 4 — tray, launch at login, Hyprland polish, udev rule, packaging (AUR)
 - [ ] First release
