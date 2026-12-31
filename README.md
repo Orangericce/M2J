@@ -37,10 +37,11 @@ that draws nothing when idle.
 ## Features (planned, settled)
 
 **Joystick behaviour (headless core done in Phase 2)**
-- Identifies as an Xbox 360 controller (`045e:028e`) so SDL, Steam and games recognise it as a
-  gamepad
-- Mouse buttons mapped to Xbox buttons (LMB = A, RMB = B, MMB = X, side = Y, extra = LB);
-  trigger keys are reserved and not forwarded as joystick buttons
+- Identifies as its own generic joystick (`4d32:4a32`, 2 axes, 5 buttons) so joystick setup
+  sees exactly the controls M2J emits
+- Mouse buttons mapped to standard joystick buttons (LMB = trigger/button 0, RMB = thumb/button 1,
+  MMB = thumb 2/button 2, side = top/button 3, extra = top 2/button 4); trigger keys are reserved
+  and not forwarded as joystick buttons
 - Coupled (stick returns to center at *Center speed*, X/Y adjustable separately) / Uncoupled
   (stays where you left it)
 - Trigger toggle: Toggle (press on / press off) or Hold (on while held), any key/mouse button/combo
@@ -91,11 +92,12 @@ On first run the config file is created at `~/.config/m2j/config.toml` (or
 `$XDG_CONFIG_HOME/m2j/config.toml`) with every setting at its default:
 
 ```toml
+version = 2
 trigger = "KEY_LEFTALT+KEY_SPACE"
 trigger_mode = "toggle"   # toggle | hold
 coupled = true
-center_speed_x = 0.04
-center_speed_y = 0.04
+center_speed_x = 0.9
+center_speed_y = 0.9
 sensitivity_x = 1.0
 sensitivity_y = 1.0
 deadzone = 0.0
@@ -104,6 +106,9 @@ invert_y = false
 smoothing = 0.0
 polling_hz = 500
 ```
+
+Keep `version = 2` in the config; older Phase 2 configs (v1, where centering and smoothing were
+stored per 60 Hz tick) are migrated automatically on load.
 
 The selected mouse is remembered in the same config file (not part of presets):
 
@@ -126,15 +131,15 @@ it. `--device` overrides and updates the saved selection. (The Phase 3 UI will s
   as joystick buttons.
 - **trigger_mode**: `toggle` activates on press and deactivates on the next press; `hold` is
   active only while the trigger combo is held.
-- **coupled**: `true` springs the stick back toward center at `center_speed` while active;
+- **coupled**: `true` springs the stick back toward center at `center_speed_x/y` while active;
   `false` holds the stick where you left it. Deactivation always recenters.
-- **center_speed_x / center_speed_y**: fraction of remaining deflection removed per 60 Hz
-  reference tick (0..1, default 0.04 each). Scaled for `polling_hz`, so feel does not change
-  with polling rate. Existing configs with the old single `center_speed` are migrated to both.
+- **center_speed_x / center_speed_y**: fraction of remaining deflection removed per second
+  (0..1, default 0.9 each; 0.9 removes 90% per second, 1 snaps instantly, 0 disables centering).
+  Based on real elapsed time, so feel does not change with polling rate or timer jitter.
 - **deadzone**: fraction of full axis ignored around center (0..0.95, default 0), with the
   remaining range rescaled.
-- **smoothing**: fraction of previous output retained per 60 Hz reference tick
-  (0..<1, 0 = off; higher is smoother).
+- **smoothing**: fraction of previous output retained per second (0..<1, 0 = off; higher is
+  smoother). Based on real elapsed time.
 - **polling_hz**: timer-driven output/centering rate, 1..1000 Hz (default 500).
 
 Headless core options: `--list`, `--device <PATH|NAME>`, `--config <PATH>`,
@@ -151,8 +156,7 @@ everything. The windowed UI arrives in Phase 3.
 
 - [x] Repository setup (README, license)
 - [x] Phase 1 — headless pipeline proof: evdev mouse → uinput joystick (axis + buttons, udev-tagged
-      joystick, fake-mouse end-to-end test). Steam detects and opens it as an Xbox 360 controller;
-      in-game War Thunder check is manual
+      joystick, fake-mouse end-to-end test); in-game War Thunder check is manual
 - [x] Phase 2 — behaviour core: trigger, toggle/hold, coupled/uncoupled + center speed, deadzone,
       sensitivity, invert, smoothing, polling rate, TOML config, presets (unit + fake-device
       tests; manual in-game check pending)
@@ -163,7 +167,10 @@ everything. The windowed UI arrives in Phase 3.
 ## Notes
 
 - DCS World on Linux runs through Proton; Proton games see uinput joysticks like any real stick.
-- Steam: virtual joysticks appear under "Detected controllers" and work with any Steam Input title.
+- The virtual device presents as its own generic joystick (2 axes, 5 buttons), not an Xbox
+  controller. Joystick/flight-sim setup sees exactly those controls; SDL_Gamepad/Steam Input
+  auto-mapping won't recognise it as a known gamepad. An optional gamepad identity can be added
+  later if Steam Input support is needed.
 - Trigger detection is an evdev watcher, so the trigger combo also reaches the focused app when
   pressed — pick a combo your games don't use.
 

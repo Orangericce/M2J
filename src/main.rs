@@ -184,7 +184,8 @@ fn run() -> Result<()> {
     // Ctrl+C terminates the process; the kernel releases the grab and destroys the uinput
     // device when the file descriptors close, so no signal handler is needed.
     let poll_interval = Duration::from_secs_f64(1.0 / f64::from(settings.polling_hz));
-    let mut next_tick = Instant::now() + poll_interval;
+    let mut last_tick = Instant::now();
+    let mut next_tick = last_tick + poll_interval;
     let mut pressed_sets: Vec<HashSet<KeyCode>> = vec![HashSet::new(); 1 + watchers.len()];
 
     loop {
@@ -285,9 +286,14 @@ fn run() -> Result<()> {
         if engine.active {
             let now = Instant::now();
             if now >= next_tick {
-                engine.tick(&mut joystick)?;
+                let dt = now.duration_since(last_tick).as_secs_f64();
+                engine.tick(&mut joystick, dt)?;
+                last_tick = now;
                 next_tick = now + poll_interval;
             }
+        } else {
+            last_tick = Instant::now();
+            next_tick = last_tick + poll_interval;
         }
     }
 }
@@ -413,11 +419,11 @@ impl Engine {
         Ok(())
     }
 
-    fn tick(&mut self, joystick: &mut VirtualDevice) -> Result<()> {
+    fn tick(&mut self, joystick: &mut VirtualDevice, dt: f64) -> Result<()> {
         if !self.active {
             return Ok(());
         }
-        let (x, y) = self.stick.tick();
+        let (x, y) = self.stick.tick(dt);
         let mut batch = Vec::with_capacity(2);
         if x != self.last_out.0 {
             batch.push(InputEvent::new(

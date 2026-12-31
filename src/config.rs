@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::trigger;
 
+/// Bumped when settings semantics change; v1 stored center/smoothing per 60 Hz tick.
+const CONFIG_VERSION: u32 = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TriggerMode {
@@ -21,7 +24,7 @@ pub struct Settings {
     pub trigger: String,
     pub trigger_mode: TriggerMode,
     pub coupled: bool,
-    /// Fraction of the remaining deflection removed per 60 Hz reference tick (0..=1).
+    /// Fraction of the remaining deflection removed per second (0..=1).
     pub center_speed_x: f64,
     pub center_speed_y: f64,
     pub sensitivity_x: f64,
@@ -30,7 +33,7 @@ pub struct Settings {
     pub deadzone: f64,
     pub invert_x: bool,
     pub invert_y: bool,
-    /// Fraction of the previous output retained per 60 Hz reference tick (0..1, 0 = off).
+    /// Fraction of the previous output retained per second (0..<1, 0 = off).
     pub smoothing: f64,
     pub polling_hz: u32,
 }
@@ -41,8 +44,8 @@ impl Default for Settings {
             trigger: "KEY_LEFTALT+KEY_SPACE".to_string(),
             trigger_mode: TriggerMode::Toggle,
             coupled: true,
-            center_speed_x: 0.04,
-            center_speed_y: 0.04,
+            center_speed_x: 0.9,
+            center_speed_y: 0.9,
             sensitivity_x: 1.0,
             sensitivity_y: 1.0,
             deadzone: 0.0,
@@ -93,8 +96,10 @@ pub struct SavedMouse {
     pub name: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub version: u32,
     #[serde(flatten)]
     pub settings: Settings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,7 +108,39 @@ pub struct Config {
     pub presets: BTreeMap<String, Settings>,
 }
 
-fn migrate_center_speed(table: &mut toml::Table) {
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            settings: Settings::default(),
+            mouse: None,
+            presets: BTreeMap::new(),
+        }
+    }
+}
+
+fn center_per_second(old_per_tick: f64) -> f64 {
+    1.0 - (1.0 - old_per_tick).powf(60.0)
+}
+
+/// Converts the Phase 2 legacy single `center_speed` key (fraction per 60 Hz tick).
+fn migrate_legacy_center_speed(table: &mut toml::Table) {
+    if let Some(legacy) = table.remove("center_speed") {
+        for key in ["center_speed_x", "center_speed_y"] {
+            if !table.contains_key(key) {
+                let value = legacy
+                    .as_float()
+                    .map(center_per_second)
+                    .map(toml::Value::Float)
+                    .unwrap_or_else(|| legacy.clone());
+                table.insert(key.to_string(), value);
+            }
+        }
+    }
+}
+
+/// Converts v1 (Phase 2) settings from per-60 Hz-tick fractions to per-second fractions.
+fn migrate_v1_settings(table: &mut toml::Table) {
     if let Some(legacy) = table.remove("center_speed") {
         for key in ["center_speed_x", "center_speed_y"] {
             if !table.contains_key(key) {
@@ -111,26 +148,67 @@ fn migrate_center_speed(table: &mut toml::Table) {
             }
         }
     }
+    for key in ["center_speed_x", "center_speed_y"] {
+        if let Some(old) = table.get(key).and_then(toml::Value::as_float) {
+            table.insert(key.to_string(), toml::Value::Float(center_per_second(old)));
+        }
+    }
+    if let Some(old) = table.get("smoothing").and_then(toml::Value::as_float) {
+        table.insert("smoothing".to_string(), toml::Value::Float(old.powf(60.0)));
+    }
+}
+
+fn table_version(table: &toml::Table) -> Result<i64> {
+    match table.get("version") {
+        Some(value) => value
+            .as_integer()
+            .context("config version must be an integer"),
+        None => Ok(1),
+    }
 }
 
 fn parse_settings(text: &str) -> Result<Settings> {
     let mut table: toml::Table = toml::from_str(text)?;
-    migrate_center_speed(&mut table);
+    let version = match table.get("version") {
+        Some(_) => table_version(&table)?,
+        None => i64::from(CONFIG_VERSION),
+    };
+    if version > i64::from(CONFIG_VERSION) {
+        bail!("config version {version} is newer than supported version {CONFIG_VERSION}");
+    }
+    if version < i64::from(CONFIG_VERSION) {
+        migrate_v1_settings(&mut table);
+    } else {
+        migrate_legacy_center_speed(&mut table);
+    }
+    table.remove("version");
     Ok(toml::Value::Table(table).try_into()?)
 }
 
-fn parse_config(text: &str) -> Result<Config> {
+fn parse_config(text: &str) -> Result<(Config, bool)> {
     let mut table: toml::Table = toml::from_str(text)?;
-    migrate_center_speed(&mut table);
-    if let Some(presets) = table.get_mut("presets").and_then(toml::Value::as_table_mut) {
-        let names: Vec<String> = presets.keys().cloned().collect();
-        for name in names {
-            if let Some(preset) = presets.get_mut(&name).and_then(toml::Value::as_table_mut) {
-                migrate_center_speed(preset);
+    let version = table_version(&table)?;
+    if version > i64::from(CONFIG_VERSION) {
+        bail!("config version {version} is newer than supported version {CONFIG_VERSION}");
+    }
+    let migrated = version < i64::from(CONFIG_VERSION);
+    if migrated {
+        migrate_v1_settings(&mut table);
+        if let Some(presets) = table.get_mut("presets").and_then(toml::Value::as_table_mut) {
+            let names: Vec<String> = presets.keys().cloned().collect();
+            for name in names {
+                if let Some(preset) = presets.get_mut(&name).and_then(toml::Value::as_table_mut) {
+                    migrate_v1_settings(preset);
+                }
             }
         }
+        table.insert(
+            "version".to_string(),
+            toml::Value::Integer(i64::from(CONFIG_VERSION)),
+        );
     }
-    Ok(toml::Value::Table(table).try_into()?)
+    let config: Config = toml::Value::Table(table).try_into()?;
+    Ok((config, migrated))
 }
 
 pub fn default_path() -> Result<PathBuf> {
@@ -155,12 +233,17 @@ impl Config {
         }
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read config {}", path.display()))?;
-        let config: Self =
+        let (config, migrated) =
             parse_config(&text).with_context(|| format!("invalid config {}", path.display()))?;
         config
             .settings
             .validate()
             .with_context(|| format!("invalid config {}", path.display()))?;
+        if migrated {
+            config
+                .save(path)
+                .with_context(|| format!("cannot save migrated config {}", path.display()))?;
+        }
         Ok(config)
     }
 
@@ -239,11 +322,12 @@ mod tests {
         assert_eq!(config.settings, Settings::default());
         let text = std::fs::read_to_string(&path).unwrap();
         for key in [
+            "version = 2",
             "trigger = \"KEY_LEFTALT+KEY_SPACE\"",
             "trigger_mode = \"toggle\"",
             "coupled = true",
-            "center_speed_x = 0.04",
-            "center_speed_y = 0.04",
+            "center_speed_x = 0.9",
+            "center_speed_y = 0.9",
             "sensitivity_x = 1.0",
             "sensitivity_y = 1.0",
             "deadzone = 0.0",
@@ -286,29 +370,57 @@ mod tests {
         let config = Config::load_or_init(&path).unwrap();
         assert_eq!(config.settings.trigger, "KEY_F13");
         assert_eq!(config.settings.sensitivity_y, 0.5);
-        assert_eq!(config.settings.center_speed_x, 0.04);
+        assert_eq!(config.settings.center_speed_x, 0.9);
         assert_eq!(config.settings.polling_hz, 500);
         assert!(config.settings.coupled);
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("version = 2")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn legacy_center_speed_migrates_to_both_axes() {
+    fn v1_config_migrates_to_per_second_settings_and_saves() {
         let dir = temp_dir("legacy");
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            "trigger = \"KEY_F13\"\ncenter_speed = 0.25\n\n[presets.old]\ncenter_speed = 0.1\n",
+            "trigger = \"KEY_F13\"\ncenter_speed = 0.04\nsmoothing = 0.99\n\n[presets.old]\ncenter_speed = 0.04\n",
         )
         .unwrap();
 
         let config = Config::load_or_init(&path).unwrap();
-        assert_eq!(config.settings.center_speed_x, 0.25);
-        assert_eq!(config.settings.center_speed_y, 0.25);
+        let expected_center = 1.0 - 0.96f64.powf(60.0);
+        let expected_smoothing = 0.99f64.powf(60.0);
+        assert!((config.settings.center_speed_x - expected_center).abs() < 1e-9);
+        assert!((config.settings.center_speed_y - expected_center).abs() < 1e-9);
+        assert!((config.settings.smoothing - expected_smoothing).abs() < 1e-9);
         let preset = config.load_preset("old").unwrap();
-        assert_eq!(preset.center_speed_x, 0.1);
-        assert_eq!(preset.center_speed_y, 0.1);
+        assert!((preset.center_speed_x - expected_center).abs() < 1e-9);
+        assert!((preset.center_speed_y - expected_center).abs() < 1e-9);
+
+        // Migration is persisted as v2, so a reload does not convert the values again.
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("version = 2"));
+        let reloaded = Config::load_or_init(&path).unwrap();
+        assert_eq!(reloaded.settings, config.settings);
+        assert_eq!(reloaded.load_preset("old").unwrap(), preset);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v1_per_axis_center_speed_is_migrated() {
+        let dir = temp_dir("legacy-axes");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "center_speed_x = 0.04\ncenter_speed_y = 0.02\n").unwrap();
+
+        let config = Config::load_or_init(&path).unwrap();
+        assert!((config.settings.center_speed_x - (1.0 - 0.96f64.powf(60.0))).abs() < 1e-9);
+        assert!((config.settings.center_speed_y - (1.0 - 0.98f64.powf(60.0))).abs() < 1e-9);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

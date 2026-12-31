@@ -260,6 +260,7 @@ fn toggle_trigger_grabs_maps_and_releases_mouse() {
     let (mouse_path, mut mouse) = fake_mouse();
     let config = TempConfig::new(
         r#"
+version = 2
 trigger = "BTN_SIDE"
 trigger_mode = "toggle"
 coupled = false
@@ -272,9 +273,15 @@ polling_hz = 500
     let run = spawn_m2j(Some(&mouse_path), &config.path, &[]);
     let (joystick, rx, reader) = joystick_reader();
 
-    // The Xbox 360 identity is what makes SDL/Steam recognise it as a gamepad.
+    // M2J's own generic joystick identity with only the axes and buttons it actually emits.
     let id = joystick.input_id();
-    assert_eq!((id.vendor(), id.product()), (0x045e, 0x028e));
+    assert_eq!((id.vendor(), id.product()), (0x4d32, 0x4a32));
+    let axes = joystick.supported_absolute_axes().unwrap();
+    assert_eq!(axes.iter().count(), 2);
+    assert!(axes.contains(AbsoluteAxisCode::ABS_X));
+    assert!(axes.contains(AbsoluteAxisCode::ABS_Y));
+    let buttons = joystick.supported_keys().unwrap();
+    assert_eq!(buttons.iter().count(), 5);
 
     // udev must tag it as a joystick, otherwise Steam/games won't treat it as one.
     let joystick_path = find_device(JOYSTICK_NAME).unwrap();
@@ -320,11 +327,11 @@ polling_hz = 500
         .unwrap();
     expect_event(&rx, EventType::ABSOLUTE, AbsoluteAxisCode::ABS_X.0, 480);
 
-    // LMB becomes the pad's A button
+    // LMB becomes joystick button 0
     mouse.emit(&[key_event(KeyCode::BTN_LEFT, 1)]).unwrap();
-    expect_event(&rx, EventType::KEY, KeyCode::BTN_SOUTH.0, 1);
+    expect_event(&rx, EventType::KEY, KeyCode::BTN_TRIGGER.0, 1);
     mouse.emit(&[key_event(KeyCode::BTN_LEFT, 0)]).unwrap();
-    expect_event(&rx, EventType::KEY, KeyCode::BTN_SOUTH.0, 0);
+    expect_event(&rx, EventType::KEY, KeyCode::BTN_TRIGGER.0, 0);
 
     // Trigger toggles off: stick recenters, then motion is ignored again.
     mouse.emit(&[key_event(KeyCode::BTN_SIDE, 1)]).unwrap();
@@ -350,6 +357,7 @@ fn hold_mode_combo_can_span_mouse_and_keyboard() {
     let mut keyboard = fake_keyboard();
     let config = TempConfig::new(
         r#"
+version = 2
 trigger = "KEY_LEFTALT+BTN_SIDE"
 trigger_mode = "hold"
 coupled = false
@@ -400,10 +408,12 @@ fn coupled_mode_springs_back_while_active() {
     let (mouse_path, mut mouse) = fake_mouse();
     let config = TempConfig::new(
         r#"
+version = 2
 trigger = "BTN_SIDE"
 trigger_mode = "toggle"
 coupled = true
-center_speed = 0.5
+center_speed_x = 0.99
+center_speed_y = 0.99
 polling_hz = 60
 "#,
     );
@@ -432,6 +442,7 @@ fn mouse_disconnect_recenters_and_exits() {
     let (mouse_path, mut mouse) = fake_mouse();
     let config = TempConfig::new(
         r#"
+version = 2
 trigger = "BTN_SIDE"
 trigger_mode = "toggle"
 coupled = false
@@ -475,6 +486,7 @@ fn saved_mouse_is_remembered_and_name_checked() {
     let (mouse_path, mut mouse) = fake_mouse();
     let config = TempConfig::new(
         r#"
+version = 2
 trigger = "BTN_SIDE"
 trigger_mode = "toggle"
 coupled = false

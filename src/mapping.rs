@@ -8,20 +8,19 @@ use crate::config::Settings;
 pub const AXIS_MIN: i32 = -32768;
 pub const AXIS_MAX: i32 = 32767;
 
-/// Axis units per mouse count at sensitivity 1.0 — 2048 counts ≈ full deflection.
-const UNITS_PER_COUNT: f64 = 16.0;
 /// Magnitude mapped to full deflection; matches the larger negative side of the axis range.
 const FULL_SCALE: f64 = 32768.0;
-/// Polling rate at which `center_speed` and `smoothing` are defined.
-const REFERENCE_HZ: f64 = 60.0;
+/// Mouse counts for full deflection at sensitivity 1.0.
+const FULL_DEFLECTION_COUNTS: f64 = 2048.0;
+const UNITS_PER_COUNT: f64 = FULL_SCALE / FULL_DEFLECTION_COUNTS;
 
-/// Mouse buttons mapped to buttons on the emulated Xbox 360 pad.
+/// Mouse buttons mapped to standard Linux joystick buttons.
 pub const BUTTON_MAP: [(KeyCode, KeyCode); 5] = [
-    (KeyCode::BTN_LEFT, KeyCode::BTN_SOUTH),
-    (KeyCode::BTN_RIGHT, KeyCode::BTN_EAST),
-    (KeyCode::BTN_MIDDLE, KeyCode::BTN_NORTH),
-    (KeyCode::BTN_SIDE, KeyCode::BTN_WEST),
-    (KeyCode::BTN_EXTRA, KeyCode::BTN_TL),
+    (KeyCode::BTN_LEFT, KeyCode::BTN_TRIGGER),
+    (KeyCode::BTN_RIGHT, KeyCode::BTN_THUMB),
+    (KeyCode::BTN_MIDDLE, KeyCode::BTN_THUMB2),
+    (KeyCode::BTN_SIDE, KeyCode::BTN_TOP),
+    (KeyCode::BTN_EXTRA, KeyCode::BTN_TOP2),
 ];
 
 pub fn joystick_button(mouse_button: KeyCode) -> Option<KeyCode> {
@@ -42,14 +41,13 @@ pub struct Stick {
     invert_y: bool,
     deadzone: f64,
     coupled: bool,
-    center_factor_x: f64,
-    center_factor_y: f64,
-    smooth_factor: f64,
+    center_speed_x: f64,
+    center_speed_y: f64,
+    smoothing: f64,
 }
 
 impl Stick {
     pub fn new(settings: &Settings) -> Self {
-        let ratio = REFERENCE_HZ / f64::from(settings.polling_hz);
         Self {
             x: 0.0,
             y: 0.0,
@@ -61,10 +59,9 @@ impl Stick {
             invert_y: settings.invert_y,
             deadzone: settings.deadzone,
             coupled: settings.coupled,
-            // Rate-independent equivalents of the 60 Hz per-tick values.
-            center_factor_x: 1.0 - (1.0 - settings.center_speed_x).powf(ratio),
-            center_factor_y: 1.0 - (1.0 - settings.center_speed_y).powf(ratio),
-            smooth_factor: settings.smoothing.powf(ratio),
+            center_speed_x: settings.center_speed_x,
+            center_speed_y: settings.center_speed_y,
+            smoothing: settings.smoothing,
         }
     }
 
@@ -88,11 +85,14 @@ impl Stick {
         true
     }
 
-    /// Advances one polling tick: coupled spring-back, shaping and output smoothing.
-    pub fn tick(&mut self) -> (i32, i32) {
+    /// Advances the stick by `dt_seconds` of real time: coupled spring-back, shaping and
+    /// output smoothing. The exponential factors use elapsed time, so feel does not depend
+    /// on the polling rate or timer jitter.
+    pub fn tick(&mut self, dt_seconds: f64) -> (i32, i32) {
+        let dt = dt_seconds.max(0.0);
         if self.coupled {
-            self.x *= 1.0 - self.center_factor_x;
-            self.y *= 1.0 - self.center_factor_y;
+            self.x *= (1.0 - self.center_speed_x).powf(dt);
+            self.y *= (1.0 - self.center_speed_y).powf(dt);
             if self.x.abs() < 0.5 {
                 self.x = 0.0;
             }
@@ -103,7 +103,7 @@ impl Stick {
 
         let target_x = self.shape(self.x, self.invert_x);
         let target_y = self.shape(self.y, self.invert_y);
-        let smooth = 1.0 - self.smooth_factor;
+        let smooth = 1.0 - self.smoothing.powf(dt);
         self.out_x += (target_x - self.out_x) * smooth;
         self.out_y += (target_y - self.out_y) * smooth;
 
@@ -144,22 +144,22 @@ mod tests {
     fn accumulates_and_clamps() {
         let mut stick = make_stick(|_| {});
         assert!(stick.add_motion(RelativeAxisCode::REL_X, 100));
-        assert_eq!(stick.tick(), (1600, 0));
+        assert_eq!(stick.tick(1.0), (1600, 0));
         assert!(stick.add_motion(RelativeAxisCode::REL_X, 100));
-        assert_eq!(stick.tick(), (3200, 0));
+        assert_eq!(stick.tick(1.0), (3200, 0));
         assert!(stick.add_motion(RelativeAxisCode::REL_X, 100_000));
-        assert_eq!(stick.tick(), (AXIS_MAX, 0));
+        assert_eq!(stick.tick(1.0), (AXIS_MAX, 0));
         assert!(stick.add_motion(RelativeAxisCode::REL_X, -100_000));
-        assert_eq!(stick.tick(), (AXIS_MIN, 0));
+        assert_eq!(stick.tick(1.0), (AXIS_MIN, 0));
     }
 
     #[test]
     fn mouse_down_is_stick_back() {
         let mut stick = make_stick(|_| {});
         stick.add_motion(RelativeAxisCode::REL_Y, 10);
-        assert_eq!(stick.tick(), (0, 160));
+        assert_eq!(stick.tick(1.0), (0, 160));
         stick.add_motion(RelativeAxisCode::REL_X, 0);
-        assert_eq!(stick.tick(), (0, 160));
+        assert_eq!(stick.tick(1.0), (0, 160));
     }
 
     #[test]
@@ -170,7 +170,7 @@ mod tests {
         });
         stick.add_motion(RelativeAxisCode::REL_X, 10);
         stick.add_motion(RelativeAxisCode::REL_Y, 10);
-        assert_eq!(stick.tick(), (320, 80));
+        assert_eq!(stick.tick(1.0), (320, 80));
     }
 
     #[test]
@@ -178,7 +178,7 @@ mod tests {
         let mut stick = make_stick(|_| {});
         assert!(!stick.add_motion(RelativeAxisCode::REL_WHEEL, 1));
         assert!(stick.add_motion(RelativeAxisCode::REL_X, 0));
-        assert_eq!(stick.tick(), (0, 0));
+        assert_eq!(stick.tick(1.0), (0, 0));
     }
 
     #[test]
@@ -187,11 +187,11 @@ mod tests {
         let dead = 0.1 * FULL_SCALE;
 
         stick.add_motion(RelativeAxisCode::REL_X, 100); // raw 1600 < 3276.8
-        assert_eq!(stick.tick(), (0, 0));
+        assert_eq!(stick.tick(1.0), (0, 0));
 
         stick.add_motion(RelativeAxisCode::REL_X, 156); // raw 4096
         let expected = ((4096.0 - dead) / (FULL_SCALE - dead) * FULL_SCALE).round() as i32;
-        assert_eq!(stick.tick(), (expected, 0));
+        assert_eq!(stick.tick(1.0), (expected, 0));
         assert!(expected > 0);
     }
 
@@ -203,39 +203,35 @@ mod tests {
         });
         stick.add_motion(RelativeAxisCode::REL_X, 10);
         stick.add_motion(RelativeAxisCode::REL_Y, 10);
-        assert_eq!(stick.tick(), (-160, -160));
+        assert_eq!(stick.tick(1.0), (-160, -160));
     }
 
     #[test]
     fn smoothing_lags_toward_target() {
-        let mut stick = make_stick(|s| {
-            s.polling_hz = 60;
-            s.smoothing = 0.5;
-        });
+        let mut stick = make_stick(|s| s.smoothing = 0.5);
         stick.add_motion(RelativeAxisCode::REL_X, 100);
-        assert_eq!(stick.tick(), (800, 0));
-        assert_eq!(stick.tick(), (1200, 0));
-        assert_eq!(stick.tick(), (1400, 0));
+        assert_eq!(stick.tick(1.0), (800, 0));
+        assert_eq!(stick.tick(1.0), (1200, 0));
+        assert_eq!(stick.tick(1.0), (1400, 0));
 
         let mut immediate = make_stick(|_| {});
         immediate.add_motion(RelativeAxisCode::REL_X, 100);
-        assert_eq!(immediate.tick(), (1600, 0));
+        assert_eq!(immediate.tick(1.0), (1600, 0));
     }
 
     #[test]
     fn coupled_springs_back_and_snaps_to_center() {
         let settings = Settings {
-            polling_hz: 60,
-            center_speed_x: 0.04,
-            center_speed_y: 0.04,
+            center_speed_x: 0.5,
+            center_speed_y: 0.5,
             ..Settings::default()
         };
         let mut stick = Stick::new(&settings);
         stick.add_motion(RelativeAxisCode::REL_X, 100);
-        assert_eq!(stick.tick(), (1536, 0));
-        assert_eq!(stick.tick(), (1475, 0));
+        assert_eq!(stick.tick(1.0), (800, 0));
+        assert_eq!(stick.tick(1.0), (400, 0));
         for _ in 0..1000 {
-            if stick.tick() == (0, 0) {
+            if stick.tick(1.0) == (0, 0) {
                 return;
             }
         }
@@ -246,16 +242,15 @@ mod tests {
     fn uncoupled_holds_position_and_reset_centers() {
         let mut stick = make_stick(|_| {});
         stick.add_motion(RelativeAxisCode::REL_X, 100);
-        assert_eq!(stick.tick(), (1600, 0));
-        assert_eq!(stick.tick(), (1600, 0));
+        assert_eq!(stick.tick(1.0), (1600, 0));
+        assert_eq!(stick.tick(1.0), (1600, 0));
         stick.reset();
-        assert_eq!(stick.tick(), (0, 0));
+        assert_eq!(stick.tick(1.0), (0, 0));
     }
 
     #[test]
     fn center_speed_scales_axes_independently() {
         let settings = Settings {
-            polling_hz: 60,
             center_speed_x: 0.5,
             center_speed_y: 0.0,
             ..Settings::default()
@@ -263,8 +258,8 @@ mod tests {
         let mut stick = Stick::new(&settings);
         stick.add_motion(RelativeAxisCode::REL_X, 100);
         stick.add_motion(RelativeAxisCode::REL_Y, 100);
-        assert_eq!(stick.tick(), (800, 1600));
-        assert_eq!(stick.tick(), (400, 1600));
+        assert_eq!(stick.tick(1.0), (800, 1600));
+        assert_eq!(stick.tick(1.0), (400, 1600));
     }
 
     #[test]
@@ -277,35 +272,30 @@ mod tests {
         let mut stick = Stick::new(&settings);
         stick.add_motion(RelativeAxisCode::REL_X, 100);
         stick.add_motion(RelativeAxisCode::REL_Y, 100);
-        assert_eq!(stick.tick(), (0, 0));
+        assert_eq!(stick.tick(1.0 / 60.0), (0, 0));
     }
 
     #[test]
     fn centering_and_smoothing_are_polling_rate_independent() {
-        let slow_settings = Settings {
-            polling_hz: 60,
-            center_speed_x: 0.1,
-            center_speed_y: 0.1,
-            smoothing: 0.99,
+        let settings = Settings {
+            center_speed_x: 0.5,
+            center_speed_y: 0.5,
+            smoothing: 0.5,
             ..Settings::default()
         };
-        let fast_settings = Settings {
-            polling_hz: 500,
-            ..slow_settings.clone()
-        };
 
-        let mut slow = Stick::new(&slow_settings);
-        let mut fast = Stick::new(&fast_settings);
+        let mut slow = Stick::new(&settings);
+        let mut fast = Stick::new(&settings);
         slow.add_motion(RelativeAxisCode::REL_X, 100);
         fast.add_motion(RelativeAxisCode::REL_X, 100);
 
         let mut slow_out = (0, 0);
         let mut fast_out = (0, 0);
         for _ in 0..60 {
-            slow_out = slow.tick();
+            slow_out = slow.tick(1.0 / 60.0);
         }
         for _ in 0..500 {
-            fast_out = fast.tick();
+            fast_out = fast.tick(1.0 / 500.0);
         }
         assert!(
             (slow_out.0 - fast_out.0).abs() <= 5,
@@ -317,8 +307,14 @@ mod tests {
 
     #[test]
     fn buttons_map_to_joystick_buttons() {
-        assert_eq!(joystick_button(KeyCode::BTN_LEFT), Some(KeyCode::BTN_SOUTH));
-        assert_eq!(joystick_button(KeyCode::BTN_RIGHT), Some(KeyCode::BTN_EAST));
+        assert_eq!(
+            joystick_button(KeyCode::BTN_LEFT),
+            Some(KeyCode::BTN_TRIGGER)
+        );
+        assert_eq!(
+            joystick_button(KeyCode::BTN_RIGHT),
+            Some(KeyCode::BTN_THUMB)
+        );
         assert_eq!(joystick_button(KeyCode::KEY_A), None);
     }
 }
