@@ -73,10 +73,23 @@ fn run() -> Result<()> {
 
     if args.list {
         let devices = capture::list_devices();
-        let default = capture::default_mouse_path(&devices);
+        let config_path = match &args.config {
+            Some(path) => Some(path.clone()),
+            None => config::default_path().ok(),
+        };
+        let saved = config_path
+            .filter(|path| path.exists())
+            .and_then(|path| Config::load_or_init(&path).ok())
+            .and_then(|config| config.mouse);
+        let selected = capture::pick_mouse_path(
+            &devices,
+            saved
+                .as_ref()
+                .map(|mouse| (mouse.path.as_str(), mouse.name.as_str())),
+        );
         for info in devices {
-            let marker = match (info.is_mouse, default.as_deref() == Some(&info.path)) {
-                (true, true) => "  [mouse, default]",
+            let marker = match (info.is_mouse, selected.as_ref() == Some(&info.path)) {
+                (true, true) => "  [mouse, selected]",
                 (true, false) => "  [mouse]",
                 _ => "",
             };
