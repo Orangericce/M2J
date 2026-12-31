@@ -3,9 +3,10 @@
 Turn your mouse into a virtual joystick on Linux, so it can be used as a flight stick in games
 like DCS — and any other game that reads joystick input, including Steam (native and Proton).
 
-**Status: pre-alpha.** Phases 1–2 (headless input pipeline and behaviour core) work, are
-covered by unit and fake-device tests, and have been tested in War Thunder. The windowed UI
-arrives in Phase 3; its layout and look will be decided after Phase 3. See [Roadmap](#roadmap).
+**Status: pre-alpha.** Phases 1–3 work: the headless input pipeline, the behaviour core and the
+windowed Rune UI (live visualizer, settings, trigger capture, preset manager, mouse picker) are
+covered by unit and fake-device tests; Phases 1–2 have been tested in War Thunder. The UI layout
+and look are polished after Phase 3. See [Roadmap](#roadmap).
 
 ## Goals
 
@@ -50,11 +51,11 @@ that draws nothing when idle.
 - Deadzone, Invert X / Invert Y, Smoothing, Polling rate (default 500 Hz), TOML config, presets
 - Deactivating returns the stick to center; mouse disconnect deactivates automatically
 
-**UI**
+**UI (Phase 3)**
 - Live joystick visualizer, always shown while the window is visible
-- Settings and trigger capture widget ("set trigger": press any key, mouse button or combo)
-- Presets: named, saved/loaded, import; all settings included
-- Every setting auto-saved and restored on next launch
+- Settings and trigger capture widget ("Set trigger": press any key, mouse button or combo)
+- Presets: named, saved/loaded/deleted, imported; all settings included
+- Mouse device picker; every setting auto-saved and restored on next launch
 
 **Quality of life**
 - Minimize to tray; tray menu (Show / Toggle joystick mode / Quit) and state icon
@@ -86,7 +87,8 @@ sudo usermod -aG input $USER   # log out/in afterwards
 git clone git@github.com:Orangericce/M2J.git
 cd M2J
 cargo run --release -- --list        # list input devices, marks the mouse that will be used
-cargo run --release                  # use the remembered mouse (or auto-pick), wait for the trigger
+cargo run --release                  # windowed UI (default); wait for the trigger
+cargo run --release -- --headless    # headless core: stdout status, Ctrl+C quits
 ```
 
 On first run the config file is created at `~/.config/m2j/config.toml` (or
@@ -122,8 +124,9 @@ name = "Compx VXE NordicMouse 1K Dongle"
 On launch, M2J uses the saved path only if that device still exists, is a mouse, and its name
 matches. If the path is stale but a unique mouse with the saved name is connected at a new event
 path, that mouse is used and the saved path updated; otherwise it auto-picks a mouse and saves
-it. `--device` overrides and updates the saved selection. (The Phase 3 UI will show
-"Choose device" when no selection resolves; no dropdown exists yet.)
+it. `--device` overrides and updates the saved selection. The UI has a mouse dropdown and shows
+"Choose device" until a selection resolves; if the mouse disconnects, joystick mode deactivates
+and the UI asks you to pick a device again instead of exiting.
 
 - **trigger**: one evdev key name or a `+` combo, e.g. `KEY_LEFTALT+KEY_SPACE`,
   `KEY_LEFTALT+BTN_SIDE`, `KEY_F13`. Keyboard keys, mouse buttons and combos across devices
@@ -143,15 +146,21 @@ it. `--device` overrides and updates the saved selection. (The Phase 3 UI will s
   smoother). Based on real elapsed time.
 - **polling_hz**: timer-driven output/centering rate, 1..1000 Hz (default 500).
 
-Headless core options: `--list`, `--device <PATH|NAME>`, `--config <PATH>`,
-`--sensitivity <F>` (overrides both axes), `--trigger <COMBO>`, `--trigger-mode <toggle|hold>`,
-`--preset <NAME>`, `--save-preset <NAME>`, `--import-preset <FILE>`, `--help`.
+Options: `--list`, `--device <PATH|NAME>`, `--config <PATH>`, `--sensitivity <F>` (overrides both
+axes), `--trigger <COMBO>`, `--trigger-mode <toggle|hold>`, `--preset <NAME>`,
+`--save-preset <NAME>`, `--import-preset <FILE>`, `--headless`, `--help`. Without `--headless`
+the windowed Rune UI runs (the default); `--headless` runs the blocking core loop that prints
+status to stdout. In the UI, CLI overrides such as `--sensitivity`, `--trigger` and `--preset`
+apply to the running session; `--save-preset` and `--import-preset` still save and exit. Rune
+tooling flags (`--snap`, `--tree`, `--script`, …) are accepted and forwarded to Rune in debug
+builds; pass a bare `--` before other arguments.
 
 Presets are stored under `[presets.<name>]` in the config file and include all settings.
 `--save-preset <NAME>` saves the effective settings (config/preset plus CLI overrides) and
 exits; `--import-preset <FILE>` imports a settings TOML file as a preset named after its file
-stem and exits; `--preset <NAME>` loads one for the run. Press Ctrl+C to quit and release
-everything. The windowed UI arrives in Phase 3.
+stem and exits; `--preset <NAME>` loads one for the run. In the UI, presets are managed in the
+Presets section (save, load, delete, import a file). In headless mode, press Ctrl+C to quit and
+release everything.
 
 ## Roadmap
 
@@ -161,8 +170,8 @@ everything. The windowed UI arrives in Phase 3.
 - [x] Phase 2 — behaviour core: trigger, toggle/hold, coupled/uncoupled + center speed, deadzone,
       sensitivity, invert, smoothing, polling rate, TOML config, presets (unit + fake-device
       tests; tested in War Thunder)
-- [ ] Phase 3 — Rune UI: visualizer, settings, trigger capture widget, preset manager
-      (layout and look decided after this phase)
+- [x] Phase 3 — Rune UI: visualizer, settings, trigger capture widget, preset manager, mouse
+      picker (layout and look decided after this phase)
 - [ ] Phase 4 — tray, launch at login, Hyprland polish, udev rule, packaging (AUR)
 - [ ] First release
 

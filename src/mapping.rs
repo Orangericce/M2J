@@ -72,6 +72,27 @@ impl Stick {
         self.out_y = 0.0;
     }
 
+    /// Updates behaviour settings without discarding the current deflection.
+    pub fn apply_settings(&mut self, settings: &Settings) {
+        self.sens_x = settings.sensitivity_x;
+        self.sens_y = settings.sensitivity_y;
+        self.invert_x = settings.invert_x;
+        self.invert_y = settings.invert_y;
+        self.deadzone = settings.deadzone;
+        self.coupled = settings.coupled;
+        self.center_speed_x = settings.center_speed_x;
+        self.center_speed_y = settings.center_speed_y;
+        self.smoothing = settings.smoothing;
+    }
+
+    /// Current output axes normalized to `-1.0..=1.0`, for the live UI visualizer.
+    pub fn output_unit(&self) -> [f32; 2] {
+        [
+            (self.out_x / FULL_SCALE).clamp(-1.0, 1.0) as f32,
+            (self.out_y / FULL_SCALE).clamp(-1.0, 1.0) as f32,
+        ]
+    }
+
     /// Applies a mouse delta to the raw deflection. Returns false for unmapped axes.
     /// Mouse down (`REL_Y` positive) maps to positive `ABS_Y` = stick back.
     pub fn add_motion(&mut self, axis: RelativeAxisCode, delta: i32) -> bool {
@@ -303,6 +324,29 @@ mod tests {
         );
         assert_eq!(slow_out.1, 0);
         assert_eq!(fast_out.1, 0);
+    }
+
+    #[test]
+    fn apply_settings_updates_behaviour_and_preserves_deflection() {
+        let mut stick = make_stick(|s| {
+            s.sensitivity_x = 1.0;
+        });
+        stick.add_motion(RelativeAxisCode::REL_X, 10);
+        assert_eq!(stick.tick(1.0), (160, 0));
+        assert_eq!(stick.output_unit(), [160.0 / FULL_SCALE as f32, 0.0]);
+
+        let updated = Settings {
+            coupled: false,
+            sensitivity_x: 2.0,
+            invert_x: true,
+            ..Settings::default()
+        };
+        stick.apply_settings(&updated);
+        // Existing deflection is preserved, but the next tick applies the new shaping.
+        assert_eq!(stick.tick(1.0), (-160, 0));
+        assert_eq!(stick.output_unit()[0], -160.0 / FULL_SCALE as f32);
+        stick.add_motion(RelativeAxisCode::REL_X, 10);
+        assert_eq!(stick.tick(1.0), (-480, 0));
     }
 
     #[test]

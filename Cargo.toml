@@ -9,5 +9,7 @@ description = "Mouse to virtual joystick for Linux"
 anyhow = "1"
 evdev = "0.13"
 libc = "0.2.192"
+rune = { git = "https://github.com/anomalyco/rune", rev = "d7dad815d5e35bc05a3c5def6b700a8564f1ce88" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "d7dad815d5e35bc05a3c5def6b700a8564f1ce88", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"

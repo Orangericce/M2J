@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use evdev::{Device, KeyCode, RelativeAxisCode};
 
+use crate::output;
+
 pub struct MouseInfo {
     pub path: PathBuf,
     pub name: String,
@@ -92,12 +94,33 @@ fn same_device(a: &Path, b: &Path) -> bool {
 /// Opens every other input device that can produce one of the trigger keys, so keyboard
 /// triggers and mouse+keyboard combos work without hardcoding device names.
 pub fn open_trigger_devices(mouse_path: &Path, keys: &[KeyCode]) -> Vec<Device> {
+    open_trigger_devices_opt(Some(mouse_path), keys)
+}
+
+/// Like [`open_trigger_devices`], but without a mouse path to exclude (the UI may run with no
+/// mouse selected yet).
+pub fn open_trigger_devices_opt(mouse_path: Option<&Path>, keys: &[KeyCode]) -> Vec<Device> {
     evdev::enumerate()
-        .filter(|(path, _)| !same_device(path, mouse_path))
+        .filter(|(path, _)| mouse_path.is_none_or(|mouse_path| !same_device(path, mouse_path)))
         .filter(|(_, device)| {
             device
                 .supported_keys()
                 .is_some_and(|supported| keys.iter().any(|key| supported.contains(*key)))
+        })
+        .map(|(_, device)| device)
+        .collect()
+}
+
+/// Opens every key-capable input device except the selected mouse (handled separately) and
+/// M2J's own virtual joystick, for the trigger capture widget.
+pub fn open_capture_devices(mouse_path: Option<&Path>) -> Vec<Device> {
+    evdev::enumerate()
+        .filter(|(path, _)| mouse_path.is_none_or(|mouse_path| !same_device(path, mouse_path)))
+        .filter(|(_, device)| device.name() != Some(output::DEVICE_NAME))
+        .filter(|(_, device)| {
+            device
+                .supported_keys()
+                .is_some_and(|keys| keys.iter().next().is_some())
         })
         .map(|(_, device)| device)
         .collect()

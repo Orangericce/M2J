@@ -138,7 +138,7 @@ struct Run {
 
 fn spawn_m2j(device: Option<&Path>, config_path: &Path, extra: &[&str]) -> Run {
     let mut command = Command::new(env!("CARGO_BIN_EXE_m2j"));
-    command.arg("--config").arg(config_path);
+    command.arg("--headless").arg("--config").arg(config_path);
     if let Some(device) = device {
         command.arg("--device").arg(device);
     }
