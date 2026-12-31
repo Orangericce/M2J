@@ -3,8 +3,9 @@
 Turn your mouse into a virtual joystick on Linux, so it can be used as a flight stick in games
 like DCS — and any other game that reads joystick input, including Steam (native and Proton).
 
-**Status: pre-alpha.** Phases 1–2 (headless input pipeline and behaviour core) work and are
-covered by unit and fake-device tests. The windowed UI arrives in Phase 3. See [Roadmap](#roadmap).
+**Status: pre-alpha.** Phases 1–2 (headless input pipeline and behaviour core) work, are
+covered by unit and fake-device tests, and have been tested in War Thunder. The windowed UI
+arrives in Phase 3; its layout and look are still to be decided. See [Roadmap](#roadmap).
 
 ## Goals
 
@@ -156,11 +157,12 @@ everything. The windowed UI arrives in Phase 3.
 
 - [x] Repository setup (README, license)
 - [x] Phase 1 — headless pipeline proof: evdev mouse → uinput joystick (axis + buttons, udev-tagged
-      joystick, fake-mouse end-to-end test); in-game War Thunder check is manual
+      joystick, fake-mouse end-to-end test); tested in War Thunder
 - [x] Phase 2 — behaviour core: trigger, toggle/hold, coupled/uncoupled + center speed, deadzone,
       sensitivity, invert, smoothing, polling rate, TOML config, presets (unit + fake-device
-      tests; manual in-game check pending)
+      tests; tested in War Thunder)
 - [ ] Phase 3 — Rune UI: visualizer, settings, trigger capture widget, preset manager
+      (layout and look decided during this phase)
 - [ ] Phase 4 — tray, launch at login, Hyprland polish, udev rule, packaging (AUR)
 - [ ] First release
 
