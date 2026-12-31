@@ -5,7 +5,7 @@ like DCS — and any other game that reads joystick input, including Steam (nati
 
 **Status: pre-alpha.** Phases 1–2 (headless input pipeline and behaviour core) work, are
 covered by unit and fake-device tests, and have been tested in War Thunder. The windowed UI
-arrives in Phase 3; its layout and look are still to be decided. See [Roadmap](#roadmap).
+arrives in Phase 3; its layout and look will be decided after Phase 3. See [Roadmap](#roadmap).
 
 ## Goals
 
@@ -162,7 +162,7 @@ everything. The windowed UI arrives in Phase 3.
       sensitivity, invert, smoothing, polling rate, TOML config, presets (unit + fake-device
       tests; tested in War Thunder)
 - [ ] Phase 3 — Rune UI: visualizer, settings, trigger capture widget, preset manager
-      (layout and look decided during this phase)
+      (layout and look decided after this phase)
 - [ ] Phase 4 — tray, launch at login, Hyprland polish, udev rule, packaging (AUR)
 - [ ] First release
 
