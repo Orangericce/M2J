@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::tok::{radius, space};
 use rune::{
-    Align, App, AppSpec, Cx, El, FileDialogOptions, FileDialogResult, Key, KeyEvent, Live,
+    Align, App, AppSpec, Cx, El, FileDialogOptions, FileDialogResult, Icon, Key, KeyEvent, Live,
     LiveText, ScrollSpec, TextEdit, Tx, col, el, row, text,
 };
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Callout, CalloutVariant, Field, IconButton, Kit,
-    Placement, SegmentedControl, Select, SelectAppearance, SelectOption, SelectState, Slider,
-    Switch, TextInput, glyphs,
+    Badge, BadgeVariant, Button, ButtonVariant, Callout, CalloutVariant, ControlSize, Field,
+    IconButton, Kit, Placement, SegmentedControl, Select, SelectAppearance, SelectOption,
+    SelectState, Slider, Switch, TextInput, glyphs,
 };
 
 use crate::config::{Config, SavedMouse, Settings, TriggerMode};
@@ -23,6 +23,27 @@ use crate::worker::{self, Command, SaveMode, WorkerHandle};
 
 /// Travel of the visualizer dot at full deflection, in points.
 pub const DOT_RANGE: f32 = 56.0;
+
+/// Curved-backwards arrow: restores one setting to its default.
+static ICON_RESET: Icon = Icon {
+    name: "m2j-reset",
+    view: 24.0,
+    body: r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 3v5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Which value readout was clicked open into a text input; `None` shows every readout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueField {
+    Sensitivity,
+    SensXPct,
+    SensYPct,
+    CenterSpeed,
+    CenterXPct,
+    CenterYPct,
+    Deadzone,
+    Smoothing,
+    Polling,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MouseEntry {
@@ -99,9 +120,8 @@ pub struct UiState {
     pub joystick_error: Option<String>,
     pub capture_active: bool,
     pub capture_message: String,
-    /// UI-only toggles revealing the per-axis percentage sliders; not persisted.
-    pub sens_individual: bool,
-    pub center_individual: bool,
+    /// The value field whose readout was clicked open into a text input.
+    pub editing: Option<ValueField>,
     /// Numeric inputs paired with each slider, kept in sync with `settings` on commit and
     /// on every settings update from the worker.
     pub sens_input: TextEdit,
@@ -156,8 +176,7 @@ impl UiState {
             joystick_error: None,
             capture_active: false,
             capture_message: "Press keys or buttons".to_string(),
-            sens_individual: false,
-            center_individual: false,
+            editing: None,
             sens_input: TextEdit::new(format!("{:.2}", settings.sensitivity)),
             sens_x_pct_input: TextEdit::new(format!("{}", settings.sensitivity_x_pct)),
             sens_y_pct_input: TextEdit::new(format!("{}", settings.sensitivity_y_pct)),
@@ -451,17 +470,39 @@ fn preset_name_edit(s: &mut UiState) -> &mut TextEdit {
 }
 
 fn toggle_sens_individual(s: &mut UiState) {
-    s.sens_individual = !s.sens_individual;
+    s.settings.sensitivity_individual = !s.settings.sensitivity_individual;
+    send_settings(s, SaveMode::Immediate);
 }
 
 fn toggle_center_individual(s: &mut UiState) {
-    s.center_individual = !s.center_individual;
+    s.settings.center_speed_individual = !s.settings.center_speed_individual;
+    send_settings(s, SaveMode::Immediate);
 }
 
-fn reset_trigger_defaults(s: &mut UiState) {
+/// Restores every setting, the trigger included, to its default.
+fn reset_defaults(s: &mut UiState) {
+    s.settings = Settings::default();
+    s.editing = None;
+    refresh_value_inputs(s);
+    send_settings(s, SaveMode::Immediate);
+}
+
+/// Restores the one setting a value control belongs to and resyncs its input.
+fn reset_value(s: &mut UiState, field: ValueField) {
     let defaults = Settings::default();
-    s.settings.trigger = defaults.trigger;
-    s.settings.trigger_mode = defaults.trigger_mode;
+    match field {
+        ValueField::Sensitivity => s.settings.sensitivity = defaults.sensitivity,
+        ValueField::SensXPct => s.settings.sensitivity_x_pct = defaults.sensitivity_x_pct,
+        ValueField::SensYPct => s.settings.sensitivity_y_pct = defaults.sensitivity_y_pct,
+        ValueField::CenterSpeed => s.settings.center_speed = defaults.center_speed,
+        ValueField::CenterXPct => s.settings.center_speed_x_pct = defaults.center_speed_x_pct,
+        ValueField::CenterYPct => s.settings.center_speed_y_pct = defaults.center_speed_y_pct,
+        ValueField::Deadzone => s.settings.deadzone = defaults.deadzone,
+        ValueField::Smoothing => s.settings.smoothing = defaults.smoothing,
+        ValueField::Polling => s.settings.polling_hz = defaults.polling_hz,
+    }
+    s.editing = None;
+    refresh_value_inputs(s);
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -515,6 +556,7 @@ fn commit_sensitivity(s: &mut UiState, _: &mut Tx) {
     let value = parse_clamped(&mut s.sens_input, s.settings.sensitivity, 0.01, 10.0);
     s.settings.sensitivity = value;
     s.sens_input.replace_text(format!("{value:.2}"));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -527,6 +569,7 @@ fn commit_sensitivity_x_pct(s: &mut UiState, _: &mut Tx) {
     );
     s.settings.sensitivity_x_pct = value;
     s.sens_x_pct_input.replace_text(format!("{value:.0}"));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -539,6 +582,7 @@ fn commit_sensitivity_y_pct(s: &mut UiState, _: &mut Tx) {
     );
     s.settings.sensitivity_y_pct = value;
     s.sens_y_pct_input.replace_text(format!("{value:.0}"));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -546,6 +590,7 @@ fn commit_center_speed(s: &mut UiState, _: &mut Tx) {
     let value = parse_clamped(&mut s.center_input, s.settings.center_speed, 0.0, 1.0);
     s.settings.center_speed = value;
     s.center_input.replace_text(format!("{value:.2}"));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -558,6 +603,7 @@ fn commit_center_x_pct(s: &mut UiState, _: &mut Tx) {
     );
     s.settings.center_speed_x_pct = value;
     s.center_x_pct_input.replace_text(format!("{value:.0}"));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -570,6 +616,7 @@ fn commit_center_y_pct(s: &mut UiState, _: &mut Tx) {
     );
     s.settings.center_speed_y_pct = value;
     s.center_y_pct_input.replace_text(format!("{value:.0}"));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -577,6 +624,7 @@ fn commit_deadzone(s: &mut UiState, _: &mut Tx) {
     let value = parse_clamped(&mut s.deadzone_input, s.settings.deadzone, 0.0, 0.95);
     s.settings.deadzone = value;
     s.deadzone_input.replace_text(format!("{value:.2}"));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -584,6 +632,7 @@ fn commit_smoothing(s: &mut UiState, _: &mut Tx) {
     let value = parse_clamped(&mut s.smoothing_input, s.settings.smoothing, 0.0, 0.99);
     s.settings.smoothing = value;
     s.smoothing_input.replace_text(format!("{value:.2}"));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -597,6 +646,7 @@ fn commit_polling(s: &mut UiState, _: &mut Tx) {
     s.settings.polling_hz = value.round() as u32;
     s.polling_input
         .replace_text(format!("{}", s.settings.polling_hz));
+    s.editing = None;
     send_settings(s, SaveMode::Immediate);
 }
 
@@ -791,47 +841,67 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         .key("set-trigger"),
                 )
                 .child(
-                    Button::new("Reset")
-                        .variant(ButtonVariant::Outline)
-                        .help("Restore the default trigger and mode")
-                        .on_press(reset_trigger_defaults)
-                        .build(&k)
-                        .key("reset-trigger"),
-                )
-                .child(
-                    text("Press any key, mouse button or combo; Del clears, Escape cancels.")
+                    text("Press any key, mouse button or combo.")
                         .font(k.ty.small)
                         .color(c.text_muted),
                 ),
         );
     }
     let mode_index = usize::from(s.settings.trigger_mode == TriggerMode::Hold);
-    trigger_children.push(labeled_row(
-        &k,
-        "Trigger mode",
-        SegmentedControl::new(&["Toggle", "Hold"], Some(mode_index))
-            .key("trigger-mode")
-            .fit()
-            .aria_disabled(s.capture_active)
-            .on_pick(pick_trigger_mode)
-            .build(&k),
-    ));
+    trigger_children.push(
+        row()
+            .key("row-Trigger mode")
+            .gap(space::S3)
+            .center_y()
+            .child(
+                text("Trigger mode")
+                    .font(k.ty.ui)
+                    .color(c.text_base)
+                    .a11y_hidden(),
+            )
+            .child(
+                SegmentedControl::new(&["Toggle", "Hold"], Some(mode_index))
+                    .key("trigger-mode")
+                    .fit()
+                    .aria_disabled(s.capture_active)
+                    .on_pick(pick_trigger_mode)
+                    .build(&k),
+            ),
+    );
     children.push(section(&k, "trigger-section", "Trigger", trigger_children));
 
     let capture = s.capture_active;
     let mut setting_children = vec![
-        Switch::new(s.settings.coupled)
-            .key("coupled")
-            .label("Coupled")
-            .description("Spring the stick back toward center while active.")
-            .disabled(capture)
-            .on_toggle(toggle_coupled)
-            .build(&k),
+        switch_labeled(
+            &k,
+            "coupled",
+            "Coupled",
+            Some("Spring the stick back toward center while active."),
+            s.settings.coupled,
+            capture,
+            toggle_coupled,
+        ),
         slider_row(
             &k,
             "sensitivity",
             "Sensitivity",
+            Some(switch_labeled(
+                &k,
+                "sens-individual",
+                "Individual",
+                None,
+                s.settings.sensitivity_individual,
+                capture,
+                toggle_sens_individual,
+            )),
             vec![
+                value_reset_button(
+                    &k,
+                    "reset-sensitivity",
+                    "Sensitivity",
+                    ValueField::Sensitivity,
+                    capture,
+                ),
                 Slider::new("sensitivity", s.settings.sensitivity as f32)
                     .range(0.01..=10.0)
                     .step(0.01)
@@ -846,26 +916,23 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         send_settings(s, save_mode(done));
                     })
                     .build(&k),
-                numeric_input(
+                value_control(
                     &k,
-                    "sensitivity-input",
+                    "sensitivity",
                     "Sensitivity",
+                    ValueField::Sensitivity,
+                    s.editing == Some(ValueField::Sensitivity),
+                    capture,
+                    format!("{:.2}", s.settings.sensitivity),
+                    72.0,
                     &s.sens_input,
                     sens_edit,
                     commit_sensitivity,
-                    capture,
                 ),
             ],
         ),
-        Switch::new(s.sens_individual)
-            .key("sens-individual")
-            .label("Individual")
-            .description("Scale each axis as a percentage of the general sensitivity.")
-            .disabled(capture)
-            .on_toggle(toggle_sens_individual)
-            .build(&k),
     ];
-    if s.sens_individual {
+    if s.settings.sensitivity_individual {
         for (axis, pct, eff) in [
             (
                 "x",
@@ -883,11 +950,25 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
             } else {
                 &s.sens_y_pct_input
             };
+            let field = if axis == "x" {
+                ValueField::SensXPct
+            } else {
+                ValueField::SensYPct
+            };
+            let name = format!("Sensitivity {}", axis.to_uppercase());
             setting_children.push(slider_row(
                 &k,
                 &format!("sensitivity-{axis}"),
-                &format!("Sensitivity {}", axis.to_uppercase()),
+                &name,
+                None,
                 vec![
+                    value_reset_button(
+                        &k,
+                        &format!("reset-sensitivity-{axis}"),
+                        &name,
+                        field,
+                        capture,
+                    ),
                     Slider::new(format!("sensitivity-{axis}"), pct as f32)
                         .range(0.0..=200.0)
                         .step(1.0)
@@ -905,10 +986,15 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                             send_settings(s, save_mode(done));
                         })
                         .build(&k),
-                    numeric_input(
+                    value_control(
                         &k,
-                        &format!("sensitivity-{axis}-input"),
-                        &format!("Sensitivity {} percentage", axis.to_uppercase()),
+                        &format!("sensitivity-{axis}"),
+                        &format!("{name} percentage"),
+                        field,
+                        s.editing == Some(field),
+                        capture,
+                        format!("{pct:.0}% · {eff:.2}"),
+                        104.0,
                         pct_input,
                         if axis == "x" {
                             sens_x_pct_edit
@@ -920,16 +1006,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         } else {
                             commit_sensitivity_y_pct
                         },
-                        capture,
                     ),
-                    text(format!("{pct:.0}% · {eff:.2}"))
-                        .key(format!("sensitivity-{axis}-effective"))
-                        .font(k.ty.small)
-                        .color(c.text_muted)
-                        // Fixed width: a variable-width value would shove the slider around.
-                        .w(104.0)
-                        .align(Align::End)
-                        .a11y_hidden(),
                 ],
             ));
         }
@@ -938,7 +1015,23 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         &k,
         "center-speed",
         "Center speed",
+        Some(switch_labeled(
+            &k,
+            "center-individual",
+            "Individual",
+            None,
+            s.settings.center_speed_individual,
+            capture,
+            toggle_center_individual,
+        )),
         vec![
+            value_reset_button(
+                &k,
+                "reset-center-speed",
+                "Center speed",
+                ValueField::CenterSpeed,
+                capture,
+            ),
             Slider::new("center-speed", s.settings.center_speed as f32)
                 .range(0.0..=1.0)
                 .step(0.01)
@@ -953,27 +1046,22 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                     send_settings(s, save_mode(done));
                 })
                 .build(&k),
-            numeric_input(
+            value_control(
                 &k,
-                "center-speed-input",
+                "center-speed",
                 "Center speed",
+                ValueField::CenterSpeed,
+                s.editing == Some(ValueField::CenterSpeed),
+                capture,
+                format!("{:.2}", s.settings.center_speed),
+                72.0,
                 &s.center_input,
                 center_edit,
                 commit_center_speed,
-                capture,
             ),
         ],
     ));
-    setting_children.push(
-        Switch::new(s.center_individual)
-            .key("center-individual")
-            .label("Individual")
-            .description("Scale each axis as a percentage of the general center speed.")
-            .disabled(capture)
-            .on_toggle(toggle_center_individual)
-            .build(&k),
-    );
-    if s.center_individual {
+    if s.settings.center_speed_individual {
         for (axis, pct) in [
             ("x", s.settings.center_speed_x_pct),
             ("y", s.settings.center_speed_y_pct),
@@ -984,11 +1072,25 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
             } else {
                 &s.center_y_pct_input
             };
+            let field = if axis == "x" {
+                ValueField::CenterXPct
+            } else {
+                ValueField::CenterYPct
+            };
+            let name = format!("Center speed {}", axis.to_uppercase());
             setting_children.push(slider_row(
                 &k,
                 &format!("center-speed-{axis}"),
-                &format!("Center speed {}", axis.to_uppercase()),
+                &name,
+                None,
                 vec![
+                    value_reset_button(
+                        &k,
+                        &format!("reset-center-speed-{axis}"),
+                        &name,
+                        field,
+                        capture,
+                    ),
                     Slider::new(format!("center-speed-{axis}"), pct as f32)
                         .range(0.0..=200.0)
                         .step(1.0)
@@ -1006,10 +1108,15 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                             send_settings(s, save_mode(done));
                         })
                         .build(&k),
-                    numeric_input(
+                    value_control(
                         &k,
-                        &format!("center-speed-{axis}-input"),
-                        &format!("Center speed {} percentage", axis.to_uppercase()),
+                        &format!("center-speed-{axis}"),
+                        &format!("{name} percentage"),
+                        field,
+                        s.editing == Some(field),
+                        capture,
+                        format!("{pct:.0}% · {eff:.2}"),
+                        104.0,
                         pct_input,
                         if axis == "x" {
                             center_x_pct_edit
@@ -1021,16 +1128,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         } else {
                             commit_center_y_pct
                         },
-                        capture,
                     ),
-                    text(format!("{pct:.0}% · {eff:.2}"))
-                        .key(format!("center-speed-{axis}-effective"))
-                        .font(k.ty.small)
-                        .color(c.text_muted)
-                        // Fixed width: a variable-width value would shove the slider around.
-                        .w(104.0)
-                        .align(Align::End)
-                        .a11y_hidden(),
                 ],
             ));
         }
@@ -1039,7 +1137,15 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         &k,
         "deadzone",
         "Deadzone",
+        None,
         vec![
+            value_reset_button(
+                &k,
+                "reset-deadzone",
+                "Deadzone",
+                ValueField::Deadzone,
+                capture,
+            ),
             Slider::new("deadzone", s.settings.deadzone as f32)
                 .range(0.0..=0.95)
                 .step(0.01)
@@ -1054,38 +1160,52 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                     send_settings(s, save_mode(done));
                 })
                 .build(&k),
-            numeric_input(
+            value_control(
                 &k,
-                "deadzone-input",
+                "deadzone",
                 "Deadzone",
+                ValueField::Deadzone,
+                s.editing == Some(ValueField::Deadzone),
+                capture,
+                format!("{:.2}", s.settings.deadzone),
+                72.0,
                 &s.deadzone_input,
                 deadzone_edit,
                 commit_deadzone,
-                capture,
             ),
         ],
     ));
-    setting_children.push(
-        Switch::new(s.settings.invert_x)
-            .key("invert-x")
-            .label("Invert X")
-            .disabled(capture)
-            .on_toggle(toggle_invert_x)
-            .build(&k),
-    );
-    setting_children.push(
-        Switch::new(s.settings.invert_y)
-            .key("invert-y")
-            .label("Invert Y")
-            .disabled(capture)
-            .on_toggle(toggle_invert_y)
-            .build(&k),
-    );
+    setting_children.push(switch_labeled(
+        &k,
+        "invert-x",
+        "Invert X",
+        None,
+        s.settings.invert_x,
+        capture,
+        toggle_invert_x,
+    ));
+    setting_children.push(switch_labeled(
+        &k,
+        "invert-y",
+        "Invert Y",
+        None,
+        s.settings.invert_y,
+        capture,
+        toggle_invert_y,
+    ));
     setting_children.push(slider_row(
         &k,
         "smoothing",
         "Smoothing",
+        None,
         vec![
+            value_reset_button(
+                &k,
+                "reset-smoothing",
+                "Smoothing",
+                ValueField::Smoothing,
+                capture,
+            ),
             Slider::new("smoothing", s.settings.smoothing as f32)
                 .range(0.0..=0.99)
                 .step(0.01)
@@ -1100,14 +1220,18 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                     send_settings(s, save_mode(done));
                 })
                 .build(&k),
-            numeric_input(
+            value_control(
                 &k,
-                "smoothing-input",
+                "smoothing",
                 "Smoothing",
+                ValueField::Smoothing,
+                s.editing == Some(ValueField::Smoothing),
+                capture,
+                format!("{:.2}", s.settings.smoothing),
+                72.0,
                 &s.smoothing_input,
                 smoothing_edit,
                 commit_smoothing,
-                capture,
             ),
         ],
     ));
@@ -1115,7 +1239,15 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         &k,
         "polling-hz",
         "Polling rate",
+        None,
         vec![
+            value_reset_button(
+                &k,
+                "reset-polling-hz",
+                "Polling rate",
+                ValueField::Polling,
+                capture,
+            ),
             Slider::new("polling-hz", s.settings.polling_hz as f32)
                 .range(1.0..=1000.0)
                 .step(1.0)
@@ -1130,14 +1262,18 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                     send_settings(s, save_mode(done));
                 })
                 .build(&k),
-            numeric_input(
+            value_control(
                 &k,
-                "polling-input",
+                "polling-hz",
                 "Polling rate",
+                ValueField::Polling,
+                s.editing == Some(ValueField::Polling),
+                capture,
+                format!("{}", s.settings.polling_hz),
+                72.0,
                 &s.polling_input,
                 polling_edit,
                 commit_polling,
-                capture,
             ),
         ],
     ));
@@ -1178,8 +1314,8 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         .key("save-preset"),
                 )
                 .child(
-                    IconButton::new(&glyphs::FILE)
-                        .help("Open file location")
+                    IconButton::new(&glyphs::FOLDER)
+                        .help("Reveal the config folder")
                         .disabled(s.capture_active)
                         .on_press(reveal_config_location)
                         .build(&k)
@@ -1209,6 +1345,15 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         .on_press(delete_preset)
                         .build(&k)
                         .key("delete-preset"),
+                )
+                .child(
+                    Button::new("Reset defaults")
+                        .variant(ButtonVariant::Outline)
+                        .help("Restore every setting, the trigger included, to its default")
+                        .disabled(s.capture_active)
+                        .on_press(reset_defaults)
+                        .build(&k)
+                        .key("reset-defaults"),
                 ),
             row()
                 .key("preset-transfer-row")
@@ -1232,13 +1377,6 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 ),
         ],
     ));
-
-    children.push(
-        text(format!("Config: {}", s.config_path.display()))
-            .key("config-path")
-            .font(k.ty.small)
-            .color(c.text_faint),
-    );
 
     let body = col().key("window").role("window").fill(c.page).child(
         col()
@@ -1291,37 +1429,114 @@ fn labeled_row(k: &Kit, label: &str, control: El) -> El {
         .child(control)
 }
 
-fn slider_row(k: &Kit, key: &str, label: &str, controls: Vec<El>) -> El {
+fn slider_row(k: &Kit, key: &str, label: &str, beside: Option<El>, controls: Vec<El>) -> El {
+    let mut label_cell = row()
+        .key(format!("row-{key}-label"))
+        .gap(space::S2)
+        .center_y()
+        .child(text(label).font(k.ty.ui).color(k.c.text_base).a11y_hidden());
+    if let Some(beside) = beside {
+        label_cell = label_cell.child(beside);
+    }
     row()
         .key(key)
         .w_full()
         .gap(space::S3)
         .center_y()
         .justify_between()
-        .child(text(label).font(k.ty.ui).color(k.c.text_base).a11y_hidden())
+        .child(label_cell)
         .child(row().gap(space::S2).center_y().children(controls))
 }
 
-/// Numeric input paired with a slider: edits flow through `edit_fn`, Enter commits through
-/// `submit_fn` (which clamps to the slider range and rewrites the field). `label` is the
-/// screen-reader name; the visible label lives on the row.
-fn numeric_input(
+/// A label with a compact switch beside it. `hide_label` keeps the switch's accessible name
+/// while shrinking its root to the track, so only hovering the track toggles it.
+fn switch_labeled(
     k: &Kit,
     key: &str,
     label: &str,
-    edit: &TextEdit,
-    edit_fn: fn(&mut UiState) -> &mut TextEdit,
-    submit_fn: fn(&mut UiState, &mut Tx),
+    description: Option<&str>,
+    on: bool,
     disabled: bool,
+    toggle: fn(&mut UiState),
 ) -> El {
-    TextInput::new(edit)
-        .width(Some(72.0))
-        .label(label)
+    let mut label_cell = row()
+        .gap(space::S2)
+        .center_y()
+        .child(text(label).font(k.ty.ui).color(k.c.text_base).a11y_hidden());
+    if let Some(d) = description {
+        label_cell = label_cell.child(text(d).font(k.ty.small).color(k.c.text_muted).a11y_hidden());
+    }
+    row()
+        .key(format!("row-{key}"))
+        .gap(space::S2)
+        .center_y()
+        .child(label_cell)
+        .child(
+            Switch::new(on)
+                .key(key)
+                .label(label)
+                .hide_label()
+                .disabled(disabled)
+                .on_toggle(toggle)
+                .build(k),
+        )
+}
+
+/// Small icon button restoring one setting to its default.
+fn value_reset_button(k: &Kit, key: &str, label: &str, field: ValueField, disabled: bool) -> El {
+    IconButton::new(&ICON_RESET)
+        .control_size(ControlSize::Small)
+        .help(format!("Reset {label} to its default"))
         .disabled(disabled)
-        .on_edit(edit_fn)
-        .on_submit(submit_fn)
+        .on_press(move |s: &mut UiState| reset_value(s, field))
         .build(k)
         .key(key)
+}
+
+/// The merged value control: a fixed-width readout that swaps for a numeric text input when
+/// clicked. Enter or blur commits through `commit_fn` (clamp, rewrite, save) and closes editing.
+#[allow(clippy::too_many_arguments)]
+fn value_control(
+    k: &Kit,
+    key: &str,
+    label: &str,
+    field: ValueField,
+    editing: bool,
+    disabled: bool,
+    readout: String,
+    width: f32,
+    edit: &TextEdit,
+    edit_fn: fn(&mut UiState) -> &mut TextEdit,
+    commit_fn: fn(&mut UiState, &mut Tx),
+) -> El {
+    if editing {
+        TextInput::new(edit)
+            .width(Some(width))
+            .label(label)
+            .disabled(disabled)
+            .select_all_on_focus(true)
+            .on_edit(edit_fn)
+            .on_submit(commit_fn)
+            .on_blur(commit_fn)
+            .build(k)
+            .key(format!("{key}-input"))
+    } else {
+        let input_key = format!("{key}-input");
+        text(readout)
+            .key(format!("{key}-value"))
+            .role("button")
+            .label(format!("{label} value, click to type a new one"))
+            .help("Click to type a value")
+            .font(k.ty.small)
+            .color(k.c.text_muted)
+            .w(width)
+            .align(Align::End)
+            .disabled(disabled)
+            .on_press(move |s: &mut UiState, tx: &mut Tx| {
+                s.editing = Some(field);
+                tx.focus(input_key.clone(), true);
+            })
+    }
 }
 
 /// Re-syncs every numeric input from `settings` after a settings update from the worker.
@@ -1612,5 +1827,109 @@ mod tests {
         });
         rt.frame(0.0);
         assert_eq!(rt.state.settings.deadzone, Settings::default().deadzone);
+    }
+
+    #[test]
+    fn reset_defaults_restores_every_setting() {
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+        let handle = WorkerHandle::from_queue(Arc::clone(&commands));
+        let settings = Settings {
+            sensitivity: 7.5,
+            deadzone: 0.5,
+            trigger: "KEY_A".to_string(),
+            ..Settings::default()
+        };
+        let mut rt = test_runtime(settings, Some(handle));
+        rt.frame(0.0);
+        rt.click("reset-defaults");
+        rt.frame(0.0);
+        assert_eq!(rt.state.settings, Settings::default());
+        assert_eq!(rt.state.sens_input.text, "1.00");
+        assert!(matches!(
+            commands.lock().unwrap().pop_front(),
+            Some(Command::SetSettings {
+                save: SaveMode::Immediate,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn per_setting_reset_restores_only_that_setting() {
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+        let handle = WorkerHandle::from_queue(Arc::clone(&commands));
+        let settings = Settings {
+            sensitivity: 7.5,
+            smoothing: 0.4,
+            ..Settings::default()
+        };
+        let mut rt = test_runtime(settings, Some(handle));
+        rt.frame(0.0);
+        rt.click("reset-sensitivity");
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.settings.sensitivity,
+            Settings::default().sensitivity
+        );
+        assert_eq!(rt.state.settings.smoothing, 0.4);
+        assert!(matches!(
+            commands.lock().unwrap().pop_front(),
+            Some(Command::SetSettings {
+                save: SaveMode::Immediate,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn individual_toggle_persists_and_shows_axis_rows() {
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+        let handle = WorkerHandle::from_queue(Arc::clone(&commands));
+        let mut rt = test_runtime(Settings::default(), Some(handle));
+        rt.frame(0.0);
+        // Default: individual on, per-axis rows visible.
+        assert!(rt.state.settings.sensitivity_individual);
+        assert!(rt.find("sensitivity-x").is_some());
+        rt.click("sens-individual");
+        rt.frame(0.0);
+        assert!(!rt.state.settings.sensitivity_individual);
+        assert!(rt.find("sensitivity-x").is_none());
+        assert!(matches!(
+            commands.lock().unwrap().pop_front(),
+            Some(Command::SetSettings {
+                save: SaveMode::Immediate,
+                ..
+            })
+        ));
+        // Re-enabling restores the rows and the stored percentages.
+        rt.click("sens-individual");
+        rt.frame(0.0);
+        assert!(rt.state.settings.sensitivity_individual);
+        assert!(rt.find("sensitivity-x").is_some());
+    }
+
+    #[test]
+    fn value_readout_click_opens_input_and_commit_closes_it() {
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+        let handle = WorkerHandle::from_queue(Arc::clone(&commands));
+        let mut rt = test_runtime(Settings::default(), Some(handle));
+        rt.frame(0.0);
+        // The readout shows, the text input does not exist yet.
+        assert!(rt.find("sensitivity-value").is_some());
+        assert!(rt.find("sensitivity-input").is_none());
+        rt.click("sensitivity-value");
+        rt.frame(0.0);
+        assert_eq!(rt.state.editing, Some(ValueField::Sensitivity));
+        assert!(rt.find("sensitivity-input").is_some());
+        // Committing clamps, saves and puts the readout back.
+        rt.update(|s, tx| {
+            s.sens_input.replace_text("3.5");
+            commit_sensitivity(s, tx);
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.state.settings.sensitivity, 3.5);
+        assert_eq!(rt.state.editing, None);
+        assert!(rt.find("sensitivity-value").is_some());
+        assert!(rt.find("sensitivity-input").is_none());
     }
 }
