@@ -69,6 +69,8 @@ that draws nothing when idle.
 - Response curve (exponent)
 - Configurable button mapping
 - Per-app auto preset, preset export, CLI verbs, packaging (AUR), UI layout/look
+- Visualizer-only round gate: option to draw the reachable area as a circle (drawing only;
+  stick motion stays square-axis)
 
 ## Requirements (Arch Linux)
 
