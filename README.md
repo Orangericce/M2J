@@ -56,8 +56,9 @@ that draws nothing when idle.
   nothing while the window is hidden or minimized
 - Settings and trigger capture widget ("Set trigger": press any key, mouse button or combo;
   Del clears the trigger, Escape cancels)
-- Numeric input beside every slider; per-axis sensitivity and center speed as percentages of
-  the general value via an Individual toggle
+- Click-to-type value readout beside every slider (click the value, type a new one); per-axis
+  sensitivity and center speed as percentages of the general value via a persisted Individual
+  toggle — off applies the general value to both axes, on restores your last per-axis values
 - Presets: named, saved/loaded/deleted, imported and exported through native file dialogs;
   all settings included
 - Mouse device picker; every setting auto-saved and restored on next launch
@@ -102,16 +103,18 @@ On first run the config file is created at `~/.config/m2j/config.toml` (or
 `$XDG_CONFIG_HOME/m2j/config.toml`) with every setting at its default:
 
 ```toml
-version = 3
+version = 4
 trigger = "KEY_LEFTALT+KEY_SPACE"
 trigger_mode = "toggle"   # toggle | hold
 coupled = true
 center_speed = 0.9
 center_speed_x_pct = 100.0
 center_speed_y_pct = 100.0
+center_speed_individual = true
 sensitivity = 1.0
 sensitivity_x_pct = 100.0
 sensitivity_y_pct = 100.0
+sensitivity_individual = true
 deadzone = 0.0
 invert_x = false
 invert_y = false
@@ -119,8 +122,9 @@ smoothing = 0.0
 polling_hz = 500
 ```
 
-Keep `version = 3` in the config; older configs (v2, with per-axis sensitivity and center speed,
-v1, where centering and smoothing were stored per 60 Hz tick) are migrated automatically on load.
+Keep `version = 4` in the config; older configs (v3 without the Individual flags, v2, with
+per-axis sensitivity and center speed, v1, where centering and smoothing were stored per 60 Hz
+tick) are migrated automatically on load.
 
 The selected mouse is remembered in the same config file (not part of presets):
 
@@ -151,10 +155,12 @@ and the UI asks you to pick a device again instead of exiting.
   0.9 removes 90% per second, 1 snaps instantly, 0 disables centering). Based on real elapsed
   time, so feel does not change with polling rate or timer jitter. `center_speed_x_pct` and
   `center_speed_y_pct` scale it per axis as percentages of the general value (0..200, default
-  100 each).
+  100 each); `center_speed_individual` decides whether they apply at all — `false` uses the
+  general value on both axes while keeping the percentages for later.
 - **sensitivity**: general stick sensitivity (default 1.0). `sensitivity_x_pct` and
   `sensitivity_y_pct` scale it per axis as percentages of the general value (0..200, default
-  100 each; 0 disables that axis).
+  100 each; 0 disables that axis); `sensitivity_individual` decides whether they apply at all
+  (`false` = general value on both axes, percentages kept).
 - **deadzone**: fraction of full axis ignored around center (0..0.95, default 0), with the
   remaining range rescaled.
 - **smoothing**: fraction of previous output retained per second (0..<1, 0 = off; higher is
