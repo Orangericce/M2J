@@ -60,7 +60,9 @@ that draws nothing when idle.
   sensitivity and center speed as percentages of the general value via a persisted Individual
   toggle — off applies the general value to both axes, on restores your last per-axis values
 - Presets: named, saved/loaded/deleted, imported and exported through native file dialogs;
-  all settings included
+  all settings included. A built-in "M2J Default" preset can be loaded and modified but not
+  deleted. The loaded preset's name autofills the save box and is remembered across sessions;
+  per-slider reset arrows appear only while a value differs from the loaded preset
 - Mouse device picker; every setting auto-saved and restored on next launch
 
 **Quality of life**
@@ -73,6 +75,7 @@ that draws nothing when idle.
 **Parked for later**
 - Response curve (exponent)
 - Configurable button mapping
+- Confirmation popup when a save overwrites an existing preset (currently overwrites silently)
 - Per-app auto preset, CLI verbs, packaging (AUR), two-pane UI layout redesign
 - Visualizer-only round gate: option to draw the reachable area as a circle (drawing only;
   stick motion stays square-axis)
@@ -179,10 +182,13 @@ builds; pass a bare `--` before other arguments.
 Presets are stored under `[presets.<name>]` in the config file and include all settings.
 `--save-preset <NAME>` saves the effective settings (config/preset plus CLI overrides) and
 exits; `--import-preset <FILE>` imports a settings TOML file as a preset named after its file
-stem and exits; `--preset <NAME>` loads one for the run. In the UI, presets are managed in the
-Presets section (save, load, delete, and import/export through native file dialogs; exported
-files are versioned TOML that migrate on import). In headless mode, press Ctrl+C to quit and
-release everything.
+stem and exits; `--preset <NAME>` loads one, remembers it as the loaded preset, and saves the
+config. Every config also carries the built-in `M2J Default` preset (default values; loadable
+and overwritable, not deletable). In the UI, presets are managed in the Presets section (save,
+load, delete, and import/export through native file dialogs; exported files are versioned TOML
+that migrate on import). The loaded preset persists: its name autofills the save box and the
+reset controls restore its values instead of the built-in defaults. In headless mode, press
+Ctrl+C to quit and release everything.
 
 ## Roadmap
 
