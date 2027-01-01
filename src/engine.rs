@@ -144,7 +144,7 @@ impl Engine {
                     }
                 }
             }
-            EventSummary::RelativeAxis(_, axis, delta) if device_index == 0 && self.active => {
+            EventSummary::RelativeAxis(_, axis, delta) if device_index == 0 => {
                 self.stick.add_motion(axis, delta);
             }
             _ => {}
@@ -206,10 +206,12 @@ impl Engine {
     }
 
     pub fn tick(&mut self, joystick: &mut VirtualDevice, dt: f64) -> Result<()> {
+        // Physics advances even while inactive so the visualizer preview tracks the stick;
+        // only emitting to the joystick stays gated on `active`.
+        let (x, y) = self.stick.tick(dt);
         if !self.active {
             return Ok(());
         }
-        let (x, y) = self.stick.tick(dt);
         let mut batch = Vec::with_capacity(2);
         if x != self.last_out.0 {
             batch.push(InputEvent::new(
@@ -248,4 +250,95 @@ pub fn poll_timeout_ms(remaining: Duration) -> libc::c_int {
         return 0;
     }
     micros.div_ceil(1000).min(libc::c_int::MAX as u128) as libc::c_int
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Instant;
+
+    use super::*;
+    use evdev::{AbsInfo, AttributeSet, BusType, InputId, RelativeAxisCode, UinputAbsSetup};
+
+    /// A fake mouse plus its open device handle, mirroring tests/pipeline.rs (udev needs a
+    /// moment to make fresh nodes openable).
+    fn fake_mouse() -> (VirtualDevice, Device) {
+        let mut buttons = AttributeSet::<KeyCode>::new();
+        buttons.insert(KeyCode::BTN_LEFT);
+        let mut axes = AttributeSet::<RelativeAxisCode>::new();
+        axes.insert(RelativeAxisCode::REL_X);
+        axes.insert(RelativeAxisCode::REL_Y);
+        let mut mouse = VirtualDevice::builder()
+            .unwrap()
+            .name("M2J Engine Test Mouse")
+            .input_id(InputId::new(BusType::BUS_USB, 0x1234, 0x5678, 1))
+            .with_keys(&buttons)
+            .unwrap()
+            .with_relative_axes(&axes)
+            .unwrap()
+            .build()
+            .unwrap();
+        let path = mouse
+            .enumerate_dev_nodes_blocking()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let start = Instant::now();
+        loop {
+            if let Ok(device) = Device::open(&path) {
+                return (mouse, device);
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "fake mouse never became openable"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn fake_joystick() -> VirtualDevice {
+        let axis = AbsInfo::new(0, mapping::AXIS_MIN, mapping::AXIS_MAX, 0, 0, 0);
+        VirtualDevice::builder()
+            .unwrap()
+            .name("M2J Engine Test Joystick")
+            .input_id(InputId::new(BusType::BUS_USB, 0x1234, 0x5680, 1))
+            .with_absolute_axis(&UinputAbsSetup::new(AbsoluteAxisCode::ABS_X, axis))
+            .unwrap()
+            .with_absolute_axis(&UinputAbsSetup::new(AbsoluteAxisCode::ABS_Y, axis))
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn inactive_motion_drives_preview_without_emitting() {
+        let settings = Settings {
+            coupled: false,
+            ..Settings::default()
+        };
+        let mut engine = Engine::new(&settings, Trigger::parse(&settings.trigger).unwrap());
+        let (_mouse_device, mut mouse) = fake_mouse();
+        let mut joystick = fake_joystick();
+        let mut pressed = vec![HashSet::new()];
+        let motion = InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, 100);
+
+        engine
+            .handle_event(0, motion, &mut pressed, &mut mouse, &mut joystick)
+            .unwrap();
+        assert!(!engine.is_active());
+        engine.tick(&mut joystick, 1.0).unwrap();
+
+        // The preview follows the stick while inactive ...
+        assert!(engine.stick_output()[0] > 0.0);
+        // ... but nothing is emitted to the joystick.
+        assert_eq!(engine.last_out, (0, 0));
+
+        engine.activate(&mut mouse, &mut joystick).unwrap();
+        engine
+            .handle_event(0, motion, &mut pressed, &mut mouse, &mut joystick)
+            .unwrap();
+        engine.tick(&mut joystick, 1.0).unwrap();
+        assert_ne!(engine.last_out.0, 0);
+    }
 }

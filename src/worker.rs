@@ -7,6 +7,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -375,6 +376,11 @@ impl Worker {
     }
 
     fn publish_axes(&self, axes: [f32; 2]) {
+        // While the window is hidden there is nothing to update; `last_publish` still
+        // advances in `tick`, so re-showing refreshes within one publish interval.
+        if !self.live.visible.load(Ordering::Relaxed) {
+            return;
+        }
         let offset = [axes[0] * DOT_RANGE, axes[1] * DOT_RANGE];
         self.live.dot_offset.set(offset);
         self.live
@@ -404,7 +410,6 @@ impl Worker {
         match notice {
             Notice::Active { label } => {
                 let now = Instant::now();
-                self.live.active.set(1.0);
                 self.status = format!("Active — mouse grabbed (trigger {label})");
                 self.notice = None;
                 self.publish_axes([0.0, 0.0]);
@@ -414,7 +419,6 @@ impl Worker {
                 self.send_status();
             }
             Notice::Inactive { label } => {
-                self.live.active.set(0.0);
                 self.publish_axes([0.0, 0.0]);
                 self.last_publish = Instant::now();
                 self.status = format!("Inactive — mouse released (trigger {label})");
@@ -1048,22 +1052,17 @@ impl Worker {
             if self.pending_save.is_some_and(|deadline| now >= deadline) {
                 self.save_config();
             }
-            if self.engine.is_active() && now >= self.next_tick {
+            // Always tick, even while inactive: `output_unit` only advances in the engine's
+            // tick, and the visualizer preview must keep tracking the stick.
+            if now >= self.next_tick {
                 self.tick(now);
             }
 
             let now = Instant::now();
-            let mut timeout: libc::c_int = -1;
-            if self.engine.is_active() {
-                timeout = poll_timeout_ms(self.next_tick.saturating_duration_since(now));
-            }
+            let mut timeout = poll_timeout_ms(self.next_tick.saturating_duration_since(now));
             if let Some(deadline) = self.pending_save {
                 let save_timeout = poll_timeout_ms(deadline.saturating_duration_since(now));
-                timeout = if timeout < 0 {
-                    save_timeout
-                } else {
-                    timeout.min(save_timeout)
-                };
+                timeout = timeout.min(save_timeout);
             }
 
             let capturing = self.capture.is_some();

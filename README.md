@@ -52,7 +52,8 @@ that draws nothing when idle.
 - Deactivating returns the stick to center; mouse disconnect deactivates automatically
 
 **UI (Phase 3)**
-- Live joystick visualizer, always shown while the window is visible
+- Live joystick visualizer: shows the virtual stick position even while inactive; renders
+  nothing while the window is hidden or minimized
 - Settings and trigger capture widget ("Set trigger": press any key, mouse button or combo)
 - Presets: named, saved/loaded/deleted, imported; all settings included
 - Mouse device picker; every setting auto-saved and restored on next launch

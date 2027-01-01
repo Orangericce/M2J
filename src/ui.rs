@@ -4,11 +4,13 @@
 //! live data plumbing work; the final look is decided afterwards.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::tok::{radius, space};
 use rune::{
-    App, AppSpec, Cx, El, Key, KeyEvent, Live, LiveText, ScrollSpec, TextEdit, Tx, col, el, row,
-    text,
+    Align, App, AppSpec, Cx, El, Key, KeyEvent, Live, LiveText, ScrollSpec, TextEdit, Tx, col, el,
+    row, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, CalloutVariant, Field, Kit,
@@ -62,7 +64,8 @@ pub enum UiUpdate {
 #[derive(Clone)]
 pub struct SharedLive {
     pub dot_offset: Live<[f32; 2]>,
-    pub active: Live<f32>,
+    /// False while the window is hidden or minimized: the worker then skips axis publishes.
+    pub visible: Arc<AtomicBool>,
     pub axes_text: LiveText,
     pub combo_text: LiveText,
 }
@@ -71,7 +74,7 @@ impl Default for SharedLive {
     fn default() -> Self {
         Self {
             dot_offset: Live::new([0.0, 0.0]),
-            active: Live::new(0.0),
+            visible: Arc::new(AtomicBool::new(true)),
             axes_text: LiveText::new("X +0.00  Y +0.00"),
             combo_text: LiveText::new("Press keys or buttons"),
         }
@@ -219,7 +222,8 @@ pub fn run(
             UiState::new(config_path, settings, presets, saved_mouse, live, worker)
         })
         .on_close(on_close)
-        .on_quit(on_close);
+        .on_quit(on_close)
+        .on_visibility(on_visibility);
     app.run();
 }
 
@@ -227,6 +231,10 @@ fn on_close(s: &mut UiState, _: &mut Tx) {
     if let Some(worker) = &s.worker {
         worker.send(Command::Shutdown);
     }
+}
+
+fn on_visibility(s: &mut UiState, visible: bool, _: &mut Tx) {
+    s.live.visible.store(visible, Ordering::Relaxed);
 }
 
 fn on_key(s: &mut UiState, ev: &KeyEvent, _: &mut Tx) -> bool {
@@ -862,6 +870,9 @@ fn slider_row(k: &Kit, key: &str, label: &str, value: String, slider: El) -> El 
                     .key("value")
                     .font(k.ty.small)
                     .color(k.c.text_muted)
+                    // Fixed width: a variable-width value would shove the slider around.
+                    .w(64.0)
+                    .align(Align::End)
                     .a11y_hidden(),
             ),
         )
@@ -929,15 +940,6 @@ fn visualizer(k: &Kit, s: &UiState) -> El {
                 .size(124.0, 1.0)
                 .absolute(12.0, 73.5)
                 .fill(c.border_muted)
-                .a11y_hidden(),
-        )
-        .child(
-            el().key("halo")
-                .size(28.0, 28.0)
-                .radius(14.0)
-                .absolute(60.0, 60.0)
-                .fill(c.bg_accent)
-                .live_opacity(&s.live.active)
                 .a11y_hidden(),
         )
         .child(
