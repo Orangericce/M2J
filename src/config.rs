@@ -125,6 +125,25 @@ pub struct SavedMouse {
     pub name: String,
 }
 
+/// Longest preset name allowed, in characters.
+pub const PRESET_NAME_MAX_LEN: usize = 50;
+
+/// The built-in preset every config carries: loads and saves like any other, but cannot be
+/// deleted.
+pub const DEFAULT_PRESET_NAME: &str = "M2J Default";
+
+/// Rejects preset names that are empty after trimming or longer than [`PRESET_NAME_MAX_LEN`].
+pub fn validate_preset_name(name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("preset name cannot be empty");
+    }
+    if name.chars().count() > PRESET_NAME_MAX_LEN {
+        bail!("preset name cannot exceed {PRESET_NAME_MAX_LEN} characters");
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -133,6 +152,9 @@ pub struct Config {
     pub settings: Settings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mouse: Option<SavedMouse>,
+    /// Name of the preset whose values the reset controls restore, remembered across sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded_preset: Option<String>,
     #[serde(default)]
     pub presets: BTreeMap<String, Settings>,
 }
@@ -143,7 +165,8 @@ impl Default for Config {
             version: CONFIG_VERSION,
             settings: Settings::default(),
             mouse: None,
-            presets: BTreeMap::new(),
+            loaded_preset: None,
+            presets: BTreeMap::from([(DEFAULT_PRESET_NAME.to_string(), Settings::default())]),
         }
     }
 }
@@ -328,13 +351,14 @@ impl Config {
         }
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read config {}", path.display()))?;
-        let (config, migrated) =
+        let (mut config, migrated) =
             parse_config(&text).with_context(|| format!("invalid config {}", path.display()))?;
         config
             .settings
             .validate()
             .with_context(|| format!("invalid config {}", path.display()))?;
-        if migrated {
+        let healed = config.heal_presets();
+        if migrated || healed {
             config
                 .save(path)
                 .with_context(|| format!("cannot save migrated config {}", path.display()))?;
@@ -366,15 +390,49 @@ impl Config {
     }
 
     pub fn save_preset(&mut self, name: &str, settings: Settings) -> Result<()> {
+        validate_preset_name(name)?;
         let name = name.trim();
-        if name.is_empty() {
-            bail!("preset name cannot be empty");
-        }
         settings
             .validate()
             .with_context(|| format!("invalid preset {name:?}"))?;
         self.presets.insert(name.to_string(), settings);
         Ok(())
+    }
+
+    /// Removes a preset. The built-in [`DEFAULT_PRESET_NAME`] cannot be deleted, and deleting
+    /// the loaded preset also clears `loaded_preset`.
+    pub fn delete_preset(&mut self, name: &str) -> Result<()> {
+        if name == DEFAULT_PRESET_NAME {
+            bail!("the built-in {DEFAULT_PRESET_NAME:?} preset cannot be deleted");
+        }
+        if self.presets.remove(name).is_none() {
+            bail!("preset {name:?} not found");
+        }
+        if self.loaded_preset.as_deref() == Some(name) {
+            self.loaded_preset = None;
+        }
+        Ok(())
+    }
+
+    /// Restores invariants that older or hand-edited configs can break: the built-in preset
+    /// exists and `loaded_preset` names a preset that is actually present. Returns whether
+    /// anything changed so the caller can persist the repair.
+    fn heal_presets(&mut self) -> bool {
+        let mut healed = false;
+        if !self.presets.contains_key(DEFAULT_PRESET_NAME) {
+            self.presets
+                .insert(DEFAULT_PRESET_NAME.to_string(), Settings::default());
+            healed = true;
+        }
+        if self
+            .loaded_preset
+            .as_deref()
+            .is_some_and(|name| !self.presets.contains_key(name))
+        {
+            self.loaded_preset = None;
+            healed = true;
+        }
+        healed
     }
 
     /// Imports a settings TOML file as a preset named after its file stem.
@@ -385,6 +443,7 @@ impl Config {
             .map(str::trim)
             .filter(|stem| !stem.is_empty())
             .with_context(|| format!("cannot derive a preset name from {}", path.display()))?;
+        validate_preset_name(name)?;
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read preset {}", path.display()))?;
         let settings: Settings =
@@ -456,6 +515,82 @@ mod tests {
         assert_eq!(reloaded.mouse, config.mouse);
         assert_eq!(reloaded.load_preset("war-thunder").unwrap(), preset);
         assert!(reloaded.load_preset("missing").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preset_names_are_validated() {
+        assert!(validate_preset_name("dcs").is_ok());
+        assert!(validate_preset_name(" dcs ").is_ok());
+        assert!(validate_preset_name("").is_err());
+        assert!(validate_preset_name("   ").is_err());
+        let longest = "x".repeat(PRESET_NAME_MAX_LEN);
+        assert!(validate_preset_name(&longest).is_ok());
+        assert!(validate_preset_name(&format!("{longest}x")).is_err());
+
+        let mut config = Config::default();
+        assert!(config.save_preset("", Settings::default()).is_err());
+        assert!(
+            config
+                .save_preset(&format!("{longest}x"), Settings::default())
+                .is_err()
+        );
+        assert!(
+            config.save_preset(" padded ", Settings::default()).is_ok()
+                && config.presets.contains_key("padded")
+        );
+    }
+
+    #[test]
+    fn built_in_preset_is_seeded_protected_and_loaded_preset_roundtrips() {
+        let dir = temp_dir("built-in");
+        let path = dir.join("config.toml");
+
+        let mut config = Config::load_or_init(&path).unwrap();
+        assert_eq!(
+            config.load_preset(DEFAULT_PRESET_NAME).unwrap(),
+            Settings::default()
+        );
+        assert!(config.delete_preset(DEFAULT_PRESET_NAME).is_err());
+        assert!(config.presets.contains_key(DEFAULT_PRESET_NAME));
+
+        // Saving under the built-in name overwrites it instead of creating a second preset.
+        let modified = Settings {
+            sensitivity: 3.0,
+            ..Settings::default()
+        };
+        config
+            .save_preset(DEFAULT_PRESET_NAME, modified.clone())
+            .unwrap();
+        assert_eq!(config.load_preset(DEFAULT_PRESET_NAME).unwrap(), modified);
+
+        // The loaded preset persists across sessions; deleting it clears the memory.
+        config.loaded_preset = Some("war-thunder".to_string());
+        config
+            .save_preset("war-thunder", Settings::default())
+            .unwrap();
+        config.save(&path).unwrap();
+        let mut reloaded = Config::load_or_init(&path).unwrap();
+        assert_eq!(reloaded.loaded_preset.as_deref(), Some("war-thunder"));
+        reloaded.delete_preset("war-thunder").unwrap();
+        assert_eq!(reloaded.loaded_preset, None);
+
+        // A config whose loaded preset vanished self-heals to no loaded preset, and a config
+        // missing the built-in gets it seeded back.
+        std::fs::write(
+            &path,
+            "version = 4\nloaded_preset = \"gone\"\n\n[presets.other]\nsensitivity = 2.0\n",
+        )
+        .unwrap();
+        let healed = Config::load_or_init(&path).unwrap();
+        assert_eq!(healed.loaded_preset, None);
+        assert!(healed.presets.contains_key(DEFAULT_PRESET_NAME));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains(DEFAULT_PRESET_NAME)
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

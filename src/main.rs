@@ -33,7 +33,7 @@ OPTIONS:
     -s, --sensitivity <F>          Set the general sensitivity, > 0
         --trigger <COMBO>          Trigger keys, e.g. Left Alt+Space or BTN_SIDE; empty clears
         --trigger-mode <MODE>      toggle (default) or hold
-        --preset <NAME>            Load a named preset from the config file
+        --preset <NAME>            Load a named preset from the config file and remember it
         --save-preset <NAME>       Save the effective settings as a named preset and exit
         --import-preset <FILE>     Import a settings TOML file as a preset named after its file and exit
         --headless                 Run the headless core loop (stdout status, Ctrl+C quits)
@@ -121,7 +121,13 @@ fn run() -> Result<()> {
     }
 
     let mut settings = match &args.preset {
-        Some(name) => config.load_preset(name)?,
+        Some(name) => {
+            let preset = config.load_preset(name)?;
+            // Remember the loaded preset so the UI reopens with it.
+            config.loaded_preset = Some(name.clone());
+            config.save(&config_path)?;
+            preset
+        }
         None => config.settings.clone(),
     };
     if let Some(sensitivity) = args.sensitivity {

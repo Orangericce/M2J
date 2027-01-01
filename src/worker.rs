@@ -365,9 +365,23 @@ impl Worker {
     }
 
     fn send_presets(&self) {
-        self.send(UiUpdate::Presets(
-            self.config.presets.keys().cloned().collect(),
-        ));
+        // Self-heal: a stale `loaded_preset` whose preset is gone behaves as none loaded.
+        let loaded = self
+            .config
+            .loaded_preset
+            .as_deref()
+            .filter(|name| self.config.presets.contains_key(*name))
+            .map(str::to_owned);
+        let baseline = loaded
+            .as_deref()
+            .and_then(|name| self.config.presets.get(name))
+            .cloned()
+            .unwrap_or_default();
+        self.send(UiUpdate::Presets {
+            presets: self.config.presets.keys().cloned().collect(),
+            loaded,
+            baseline,
+        });
     }
 
     fn send_joystick(&self) {
@@ -999,6 +1013,9 @@ impl Worker {
         match self.config.load_preset(name) {
             Ok(preset) => {
                 if self.apply_settings_internal(preset, SaveMode::Immediate, true) {
+                    self.config.loaded_preset = Some(name.to_owned());
+                    self.save_config();
+                    self.send_presets();
                     self.set_notice(format!("Loaded preset {name:?}"), NoticeKind::Info);
                     self.send_status();
                 }
@@ -1011,16 +1028,19 @@ impl Worker {
     }
 
     fn delete_preset(&mut self, name: &str) {
-        if self.config.presets.remove(name).is_some() {
-            let saved = self.save_config();
-            self.send_presets();
-            if saved {
-                self.set_notice(format!("Deleted preset {name:?}"), NoticeKind::Info);
+        match self.config.delete_preset(name) {
+            Ok(()) => {
+                let saved = self.save_config();
+                self.send_presets();
+                if saved {
+                    self.set_notice(format!("Deleted preset {name:?}"), NoticeKind::Info);
+                    self.send_status();
+                }
+            }
+            Err(err) => {
+                self.set_notice(format!("Delete preset failed: {err:#}"), NoticeKind::Danger);
                 self.send_status();
             }
-        } else {
-            self.set_notice(format!("Preset {name:?} not found"), NoticeKind::Danger);
-            self.send_status();
         }
     }
 

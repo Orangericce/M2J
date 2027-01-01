@@ -72,7 +72,13 @@ pub enum UiUpdate {
         selected_name: Option<String>,
         error: Option<String>,
     },
-    Presets(Vec<String>),
+    Presets {
+        presets: Vec<String>,
+        /// The preset whose values are the reset baseline, if any. Changes autofill the name.
+        loaded: Option<String>,
+        /// Values reset controls restore: the loaded preset, or built-in defaults.
+        baseline: Settings,
+    },
     Joystick {
         error: Option<String>,
     },
@@ -111,6 +117,12 @@ pub struct UiState {
     pub mouse_error: Option<String>,
     pub presets: Vec<String>,
     pub preset_selected: Option<String>,
+    /// The loaded preset as the worker last reported it; a change autofills the name field.
+    pub preset_loaded: Option<String>,
+    /// Values reset controls restore: the loaded preset, or built-in defaults.
+    pub baseline: Settings,
+    /// True while the preset name textbox holds a name the last save rejected.
+    pub preset_name_error: bool,
     pub preset_name: TextEdit,
     pub mouse_picker: SelectState,
     pub preset_picker: SelectState,
@@ -138,10 +150,13 @@ pub struct UiState {
 }
 
 impl UiState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         config_path: PathBuf,
         settings: Settings,
         presets: Vec<String>,
+        loaded: Option<String>,
+        baseline: Settings,
         saved_mouse: Option<SavedMouse>,
         live: SharedLive,
         worker: Option<WorkerHandle>,
@@ -156,6 +171,7 @@ impl UiState {
         let mouse_path = saved_entry.as_ref().map(|entry| entry.path.clone());
         let mouse_name = saved_entry.as_ref().map(|entry| entry.name.clone());
         let mice = saved_entry.into_iter().collect();
+        let preset_name = loaded.clone().unwrap_or_default();
         Self {
             config_path,
             mice,
@@ -163,8 +179,11 @@ impl UiState {
             mouse_name,
             mouse_error: None,
             presets,
-            preset_selected: None,
-            preset_name: TextEdit::new(""),
+            preset_selected: loaded.clone(),
+            preset_loaded: loaded,
+            baseline,
+            preset_name_error: false,
+            preset_name: TextEdit::new(preset_name),
             mouse_picker: SelectState::new(),
             preset_picker: SelectState::new(),
             status: format!(
@@ -220,8 +239,23 @@ pub fn apply_update(state: &mut UiState, update: UiUpdate) {
             state.mouse_name = selected_name;
             state.mouse_error = error;
         }
-        UiUpdate::Presets(presets) => {
+        UiUpdate::Presets {
+            presets,
+            loaded,
+            baseline,
+        } => {
             state.presets = presets;
+            state.baseline = baseline;
+            // Only a change of the loaded preset refills the name field, so unrelated preset
+            // list updates never clobber what the user is typing.
+            if loaded != state.preset_loaded {
+                state.preset_loaded = loaded.clone();
+                state.preset_selected = loaded.clone();
+                state
+                    .preset_name
+                    .replace_text(loaded.as_deref().unwrap_or(""));
+                state.preset_name_error = false;
+            }
             if state
                 .preset_selected
                 .as_ref()
@@ -247,6 +281,12 @@ pub fn run(
     rune_headless: bool,
 ) {
     let presets: Vec<String> = config.presets.keys().cloned().collect();
+    let loaded = config.loaded_preset.clone();
+    let baseline = loaded
+        .as_deref()
+        .and_then(|name| config.presets.get(name))
+        .cloned()
+        .unwrap_or_default();
     let saved_mouse = config.mouse.clone();
     let mut spec = AppSpec::without_init("M2J", (680.0, 760.0), view);
     spec.min_size = Some((480.0, 400.0));
@@ -268,7 +308,16 @@ pub fn run(
                     live.clone(),
                 ))
             };
-            UiState::new(config_path, settings, presets, saved_mouse, live, worker)
+            UiState::new(
+                config_path,
+                settings,
+                presets,
+                loaded,
+                baseline,
+                saved_mouse,
+                live,
+                worker,
+            )
         })
         .on_close(on_close)
         .on_quit(on_close)
@@ -382,11 +431,11 @@ fn select_preset(s: &mut UiState, id: &str, _: &mut Tx) {
 
 fn save_preset(s: &mut UiState) {
     let name = s.preset_name.text.trim().to_owned();
-    if name.is_empty() {
-        s.notice = Some("Preset name cannot be empty".to_string());
-        s.notice_kind = NoticeKind::Danger;
+    if crate::config::validate_preset_name(&name).is_err() {
+        s.preset_name_error = true;
         return;
     }
+    s.preset_name_error = false;
     send_command(s, Command::SavePreset { name });
 }
 
@@ -466,6 +515,7 @@ fn reveal_config_location(s: &mut UiState, tx: &mut Tx) {
 }
 
 fn preset_name_edit(s: &mut UiState) -> &mut TextEdit {
+    s.preset_name_error = false;
     &mut s.preset_name
 }
 
@@ -479,27 +529,29 @@ fn toggle_center_individual(s: &mut UiState) {
     send_settings(s, SaveMode::Immediate);
 }
 
-/// Restores every setting, the trigger included, to its default.
+/// Restores every setting, the trigger included, to the loaded preset's values, or the built-in
+/// defaults when no preset is loaded.
 fn reset_defaults(s: &mut UiState) {
-    s.settings = Settings::default();
+    s.settings = s.baseline.clone();
     s.editing = None;
     refresh_value_inputs(s);
     send_settings(s, SaveMode::Immediate);
 }
 
-/// Restores the one setting a value control belongs to and resyncs its input.
+/// Restores the one setting a value control belongs to to its preset value and resyncs the
+/// input.
 fn reset_value(s: &mut UiState, field: ValueField) {
-    let defaults = Settings::default();
+    let baseline = s.baseline.clone();
     match field {
-        ValueField::Sensitivity => s.settings.sensitivity = defaults.sensitivity,
-        ValueField::SensXPct => s.settings.sensitivity_x_pct = defaults.sensitivity_x_pct,
-        ValueField::SensYPct => s.settings.sensitivity_y_pct = defaults.sensitivity_y_pct,
-        ValueField::CenterSpeed => s.settings.center_speed = defaults.center_speed,
-        ValueField::CenterXPct => s.settings.center_speed_x_pct = defaults.center_speed_x_pct,
-        ValueField::CenterYPct => s.settings.center_speed_y_pct = defaults.center_speed_y_pct,
-        ValueField::Deadzone => s.settings.deadzone = defaults.deadzone,
-        ValueField::Smoothing => s.settings.smoothing = defaults.smoothing,
-        ValueField::Polling => s.settings.polling_hz = defaults.polling_hz,
+        ValueField::Sensitivity => s.settings.sensitivity = baseline.sensitivity,
+        ValueField::SensXPct => s.settings.sensitivity_x_pct = baseline.sensitivity_x_pct,
+        ValueField::SensYPct => s.settings.sensitivity_y_pct = baseline.sensitivity_y_pct,
+        ValueField::CenterSpeed => s.settings.center_speed = baseline.center_speed,
+        ValueField::CenterXPct => s.settings.center_speed_x_pct = baseline.center_speed_x_pct,
+        ValueField::CenterYPct => s.settings.center_speed_y_pct = baseline.center_speed_y_pct,
+        ValueField::Deadzone => s.settings.deadzone = baseline.deadzone,
+        ValueField::Smoothing => s.settings.smoothing = baseline.smoothing,
+        ValueField::Polling => s.settings.polling_hz = baseline.polling_hz,
     }
     s.editing = None;
     refresh_value_inputs(s);
@@ -901,6 +953,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                     "Sensitivity",
                     ValueField::Sensitivity,
                     capture,
+                    s.settings.sensitivity != s.baseline.sensitivity,
                 ),
                 Slider::new("sensitivity", s.settings.sensitivity as f32)
                     .range(0.01..=10.0)
@@ -956,6 +1009,11 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 ValueField::SensYPct
             };
             let name = format!("Sensitivity {}", axis.to_uppercase());
+            let show_reset = if axis == "x" {
+                pct != s.baseline.sensitivity_x_pct
+            } else {
+                pct != s.baseline.sensitivity_y_pct
+            };
             setting_children.push(slider_row(
                 &k,
                 &format!("sensitivity-{axis}"),
@@ -968,6 +1026,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         &name,
                         field,
                         capture,
+                        show_reset,
                     ),
                     Slider::new(format!("sensitivity-{axis}"), pct as f32)
                         .range(0.0..=200.0)
@@ -1031,6 +1090,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 "Center speed",
                 ValueField::CenterSpeed,
                 capture,
+                s.settings.center_speed != s.baseline.center_speed,
             ),
             Slider::new("center-speed", s.settings.center_speed as f32)
                 .range(0.0..=1.0)
@@ -1078,6 +1138,11 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 ValueField::CenterYPct
             };
             let name = format!("Center speed {}", axis.to_uppercase());
+            let show_reset = if axis == "x" {
+                pct != s.baseline.center_speed_x_pct
+            } else {
+                pct != s.baseline.center_speed_y_pct
+            };
             setting_children.push(slider_row(
                 &k,
                 &format!("center-speed-{axis}"),
@@ -1090,6 +1155,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         &name,
                         field,
                         capture,
+                        show_reset,
                     ),
                     Slider::new(format!("center-speed-{axis}"), pct as f32)
                         .range(0.0..=200.0)
@@ -1145,6 +1211,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 "Deadzone",
                 ValueField::Deadzone,
                 capture,
+                s.settings.deadzone != s.baseline.deadzone,
             ),
             Slider::new("deadzone", s.settings.deadzone as f32)
                 .range(0.0..=0.95)
@@ -1205,6 +1272,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 "Smoothing",
                 ValueField::Smoothing,
                 capture,
+                s.settings.smoothing != s.baseline.smoothing,
             ),
             Slider::new("smoothing", s.settings.smoothing as f32)
                 .range(0.0..=0.99)
@@ -1247,6 +1315,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 "Polling rate",
                 ValueField::Polling,
                 capture,
+                s.settings.polling_hz != s.baseline.polling_hz,
             ),
             Slider::new("polling-hz", s.settings.polling_hz as f32)
                 .range(1.0..=1000.0)
@@ -1301,6 +1370,15 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 .prefix("Save the current settings as a named preset.")
                 .control(preset_name_control)
                 .build(&k),
+        ]
+        .into_iter()
+        .chain(s.preset_name_error.then(|| {
+            text("Invalid name")
+                .key("preset-name-error")
+                .font(k.ty.small)
+                .color(k.c.danger.fg)
+        }))
+        .chain([
             row()
                 .key("preset-save-row")
                 .gap(space::S2)
@@ -1347,9 +1425,9 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         .key("delete-preset"),
                 )
                 .child(
-                    Button::new("Reset defaults")
+                    Button::new("Reset preset defaults")
                         .variant(ButtonVariant::Outline)
-                        .help("Restore every setting, the trigger included, to its default")
+                        .help("Restore every setting, the trigger included, to the loaded preset (built-in defaults when none is loaded)")
                         .disabled(s.capture_active)
                         .on_press(reset_defaults)
                         .build(&k)
@@ -1375,7 +1453,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                         .build(&k)
                         .key("export-preset"),
                 ),
-        ],
+        ]),
     ));
 
     let body = col().key("window").role("window").fill(c.page).child(
@@ -1392,7 +1470,7 @@ fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     rune_kit::root(body, overlays)
 }
 
-fn section(k: &Kit, key: &str, title: &str, children: Vec<El>) -> El {
+fn section(k: &Kit, key: &str, title: &str, children: impl IntoIterator<Item = El>) -> El {
     let c = &k.c;
     let mut card = col()
         .key("card")
@@ -1482,11 +1560,24 @@ fn switch_labeled(
         )
 }
 
-/// Small icon button restoring one setting to its default.
-fn value_reset_button(k: &Kit, key: &str, label: &str, field: ValueField, disabled: bool) -> El {
+/// Small icon button restoring one setting to its preset value. While the value already matches
+/// the baseline a keyless spacer takes its place, so the row keeps its layout and the hidden
+/// button drops out of `find` and the a11y tree.
+fn value_reset_button(
+    k: &Kit,
+    key: &str,
+    label: &str,
+    field: ValueField,
+    disabled: bool,
+    show: bool,
+) -> El {
+    if !show {
+        // shortcut: hardcodes the ControlSize::Small square (20 pt); re-check if the kit metrics change.
+        return el().size(20.0, 20.0);
+    }
     IconButton::new(&ICON_RESET)
         .control_size(ControlSize::Small)
-        .help(format!("Reset {label} to its default"))
+        .help(format!("Reset {label} to its preset value"))
         .disabled(disabled)
         .on_press(move |s: &mut UiState| reset_value(s, field))
         .build(k)
@@ -1663,6 +1754,8 @@ fn test_state(settings: Settings, worker: Option<WorkerHandle>) -> UiState {
         settings,
         Vec::new(),
         None,
+        Settings::default(),
+        None,
         SharedLive::default(),
         worker,
     )
@@ -1774,10 +1867,138 @@ mod tests {
         );
         assert_eq!(state.mice.len(), 1);
         assert_eq!(state.mouse_error.as_deref(), Some("no mouse found"));
-        apply_update(&mut state, UiUpdate::Presets(vec!["dcs".to_string()]));
+        let presets = |presets: Vec<&str>, loaded: Option<&str>| UiUpdate::Presets {
+            presets: presets.into_iter().map(String::from).collect(),
+            loaded: loaded.map(String::from),
+            baseline: Settings::default(),
+        };
+        apply_update(&mut state, presets(vec!["dcs"], None));
         state.preset_selected = Some("missing".to_string());
-        apply_update(&mut state, UiUpdate::Presets(vec!["dcs".to_string()]));
+        apply_update(&mut state, presets(vec!["dcs"], None));
         assert_eq!(state.preset_selected, None);
+    }
+
+    #[test]
+    fn loaded_preset_change_autofills_name_and_stores_baseline() {
+        let mut state = test_state(Settings::default(), None);
+        let preset = Settings {
+            sensitivity: 4.0,
+            ..Settings::default()
+        };
+        apply_update(
+            &mut state,
+            UiUpdate::Presets {
+                presets: vec!["dcs".to_string()],
+                loaded: Some("dcs".to_string()),
+                baseline: preset.clone(),
+            },
+        );
+        assert_eq!(state.preset_name.text, "dcs");
+        assert_eq!(state.preset_selected.as_deref(), Some("dcs"));
+        assert_eq!(state.baseline, preset);
+        // An unrelated update with the same loaded preset must not clobber typing.
+        state.preset_name.replace_text("typing");
+        apply_update(
+            &mut state,
+            UiUpdate::Presets {
+                presets: vec!["dcs".to_string(), "war".to_string()],
+                loaded: Some("dcs".to_string()),
+                baseline: preset,
+            },
+        );
+        assert_eq!(state.preset_name.text, "typing");
+        // The loaded preset going away clears the autofill, the selection and the baseline.
+        apply_update(
+            &mut state,
+            UiUpdate::Presets {
+                presets: vec!["war".to_string()],
+                loaded: None,
+                baseline: Settings::default(),
+            },
+        );
+        assert_eq!(state.preset_name.text, "");
+        assert_eq!(state.preset_selected, None);
+        assert_eq!(state.baseline, Settings::default());
+    }
+
+    #[test]
+    fn save_preset_flags_invalid_names_without_sending() {
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+        let handle = WorkerHandle::from_queue(Arc::clone(&commands));
+        let mut rt = test_runtime(Settings::default(), Some(handle));
+        rt.frame(0.0);
+        // Empty and overlong names show the inline error and send nothing.
+        for name in ["", "   ", &"x".repeat(51)] {
+            rt.update(|s, _| s.preset_name.replace_text(name));
+            rt.frame(0.0);
+            rt.click("save-preset");
+            rt.frame(0.0);
+            assert!(rt.state.preset_name_error, "{name:?} should be invalid");
+            assert!(rt.find("preset-name-error").is_some());
+            assert!(commands.lock().unwrap().is_empty());
+        }
+        // Editing clears the error, and a valid name saves.
+        rt.update(|s, _| {
+            preset_name_edit(s);
+        });
+        rt.frame(0.0);
+        assert!(!rt.state.preset_name_error);
+        assert!(rt.find("preset-name-error").is_none());
+        rt.update(|s, _| s.preset_name.replace_text("dcs"));
+        rt.click("save-preset");
+        rt.frame(0.0);
+        assert!(matches!(
+            commands.lock().unwrap().pop_front(),
+            Some(Command::SavePreset { name }) if name == "dcs"
+        ));
+    }
+
+    #[test]
+    fn reset_arrows_only_show_when_value_differs_from_baseline() {
+        let commands = Arc::new(Mutex::new(VecDeque::new()));
+        let handle = WorkerHandle::from_queue(Arc::clone(&commands));
+        let mut rt = test_runtime(Settings::default(), Some(handle));
+        rt.frame(0.0);
+        // Everything matches the baseline: no arrows anywhere.
+        assert!(rt.find("reset-sensitivity").is_none());
+        assert!(rt.find("reset-sensitivity-x").is_none());
+        assert!(rt.find("reset-deadzone").is_none());
+        // Changing one value shows only its arrow.
+        rt.update(|s, _| s.settings.sensitivity = 3.0);
+        rt.frame(0.0);
+        assert!(rt.find("reset-sensitivity").is_some());
+        assert!(rt.find("reset-deadzone").is_none());
+        // Resetting the value hides the arrow again.
+        rt.click("reset-sensitivity");
+        rt.frame(0.0);
+        assert!(rt.find("reset-sensitivity").is_none());
+    }
+
+    #[test]
+    fn resets_target_the_loaded_preset_not_the_built_in_defaults() {
+        let preset = Settings {
+            sensitivity: 4.0,
+            deadzone: 0.3,
+            ..Settings::default()
+        };
+        let mut state = test_state(Settings::default(), None);
+        apply_update(
+            &mut state,
+            UiUpdate::Presets {
+                presets: vec!["dcs".to_string()],
+                loaded: Some("dcs".to_string()),
+                baseline: preset.clone(),
+            },
+        );
+        state.settings.sensitivity = 9.0;
+        state.settings.deadzone = 0.8;
+        reset_defaults(&mut state);
+        assert_eq!(state.settings.sensitivity, preset.sensitivity);
+        assert_eq!(state.settings.deadzone, preset.deadzone);
+        // The single-field reset uses the same baseline.
+        state.settings.smoothing = 0.5;
+        reset_value(&mut state, ValueField::Smoothing);
+        assert_eq!(state.settings.smoothing, preset.smoothing);
     }
 
     #[test]
