@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::trigger;
 
 /// Bumped when settings semantics change; v1 stored center/smoothing per 60 Hz tick, v2 stored
-/// sensitivity and center speed per axis, v3 stores a general value plus per-axis percentages.
-const CONFIG_VERSION: u32 = 3;
+/// sensitivity and center speed per axis, v3 stores a general value plus per-axis percentages,
+/// v4 adds the Individual on/off flags, which the serde struct default fills for older files.
+const CONFIG_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,9 +31,13 @@ pub struct Settings {
     /// Per-axis multipliers of the general values, in percent (0..=200).
     pub center_speed_x_pct: f64,
     pub center_speed_y_pct: f64,
+    /// Whether the per-axis percentages apply; off applies the general value to both axes while
+    /// keeping the percentages for when the flag is turned back on.
+    pub center_speed_individual: bool,
     pub sensitivity: f64,
     pub sensitivity_x_pct: f64,
     pub sensitivity_y_pct: f64,
+    pub sensitivity_individual: bool,
     /// Fraction of full deflection ignored around center (0..=0.95).
     pub deadzone: f64,
     pub invert_x: bool,
@@ -51,9 +56,11 @@ impl Default for Settings {
             center_speed: 0.9,
             center_speed_x_pct: 100.0,
             center_speed_y_pct: 100.0,
+            center_speed_individual: true,
             sensitivity: 1.0,
             sensitivity_x_pct: 100.0,
             sensitivity_y_pct: 100.0,
+            sensitivity_individual: true,
             deadzone: 0.0,
             invert_x: false,
             invert_y: false,
@@ -241,14 +248,14 @@ fn table_version(table: &toml::Table) -> Result<i64> {
 
 /// Applies the migration chain for one table (the top-level config or one preset) from
 /// `version` up to the current one. In v3 `center_speed` is a real field, so the legacy
-/// per-tick conversion only runs for tables older than v3.
+/// per-tick conversion only runs for tables older than v3. v4 only adds the Individual bools,
+/// which `Settings`' serde defaults fill, so v3 tables need no conversion.
 fn migrate_table(table: &mut toml::Table, version: i64) {
     if version < 2 {
         migrate_v1_settings(table);
-    } else if version < i64::from(CONFIG_VERSION) {
+        migrate_v2_to_v3(table);
+    } else if version < 3 {
         migrate_legacy_center_speed(table);
-    }
-    if version < i64::from(CONFIG_VERSION) {
         migrate_v2_to_v3(table);
     }
 }
@@ -410,16 +417,18 @@ mod tests {
         assert_eq!(config.settings, Settings::default());
         let text = std::fs::read_to_string(&path).unwrap();
         for key in [
-            "version = 3",
+            "version = 4",
             "trigger = \"KEY_LEFTALT+KEY_SPACE\"",
             "trigger_mode = \"toggle\"",
             "coupled = true",
             "center_speed = 0.9",
             "center_speed_x_pct = 100.0",
             "center_speed_y_pct = 100.0",
+            "center_speed_individual = true",
             "sensitivity = 1.0",
             "sensitivity_x_pct = 100.0",
             "sensitivity_y_pct = 100.0",
+            "sensitivity_individual = true",
             "deadzone = 0.0",
             "invert_x = false",
             "invert_y = false",
@@ -467,7 +476,7 @@ mod tests {
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
-                .contains("version = 3")
+                .contains("version = 4")
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -495,9 +504,9 @@ mod tests {
         assert_eq!(preset.center_speed_x_pct, 100.0);
         assert_eq!(preset.center_speed_y_pct, 100.0);
 
-        // Migration is persisted as v3, so a reload does not convert the values again.
+        // Migration is persisted as v4, so a reload does not convert the values again.
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("version = 3"));
+        assert!(saved.contains("version = 4"));
         let reloaded = Config::load_or_init(&path).unwrap();
         assert_eq!(reloaded.settings, config.settings);
         assert_eq!(reloaded.load_preset("old").unwrap(), preset);
@@ -559,6 +568,30 @@ mod tests {
         assert_eq!(config.settings.sensitivity, 2.0);
         assert_eq!(config.settings.sensitivity_x_pct, 100.0);
         assert_eq!(config.settings.sensitivity_y_pct, 50.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v3_config_keeps_values_and_gains_individual_flag_defaults() {
+        let dir = temp_dir("v3-flags");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "version = 3\nsensitivity = 2.5\nsensitivity_y_pct = 40\ncenter_speed = 0.75\ncenter_speed_y_pct = 120\n",
+        )
+        .unwrap();
+
+        let config = Config::load_or_init(&path).unwrap();
+        // The v3 values must survive untouched: the general center_speed is a real field in v3,
+        // so the per-tick legacy conversion must not run for it.
+        assert_eq!(config.settings.sensitivity, 2.5);
+        assert_eq!(config.settings.sensitivity_y_pct, 40.0);
+        assert_eq!(config.settings.center_speed, 0.75);
+        assert_eq!(config.settings.center_speed_y_pct, 120.0);
+        // v3 files always applied the percentages, so the flags default to on.
+        assert!(config.settings.sensitivity_individual);
+        assert!(config.settings.center_speed_individual);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

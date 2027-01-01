@@ -52,6 +52,13 @@ pub(crate) fn effective_center_speed(settings: &Settings, pct: f64) -> f64 {
     (settings.center_speed * pct / 100.0).clamp(0.0, 1.0)
 }
 
+/// The per-axis percentage that actually applies: the stored one while the Individual flag is
+/// on, 100 otherwise so the general value covers both axes. The stored pct is kept either way,
+/// so re-enabling the flag resumes the last per-axis values.
+fn applied_pct(pct: f64, individual: bool) -> f64 {
+    if individual { pct } else { 100.0 }
+}
+
 impl Stick {
     pub fn new(settings: &Settings) -> Self {
         Self {
@@ -59,14 +66,30 @@ impl Stick {
             y: 0.0,
             out_x: 0.0,
             out_y: 0.0,
-            sens_x: settings.sensitivity * settings.sensitivity_x_pct / 100.0,
-            sens_y: settings.sensitivity * settings.sensitivity_y_pct / 100.0,
+            sens_x: settings.sensitivity
+                * applied_pct(settings.sensitivity_x_pct, settings.sensitivity_individual)
+                / 100.0,
+            sens_y: settings.sensitivity
+                * applied_pct(settings.sensitivity_y_pct, settings.sensitivity_individual)
+                / 100.0,
             invert_x: settings.invert_x,
             invert_y: settings.invert_y,
             deadzone: settings.deadzone,
             coupled: settings.coupled,
-            center_speed_x: effective_center_speed(settings, settings.center_speed_x_pct),
-            center_speed_y: effective_center_speed(settings, settings.center_speed_y_pct),
+            center_speed_x: effective_center_speed(
+                settings,
+                applied_pct(
+                    settings.center_speed_x_pct,
+                    settings.center_speed_individual,
+                ),
+            ),
+            center_speed_y: effective_center_speed(
+                settings,
+                applied_pct(
+                    settings.center_speed_y_pct,
+                    settings.center_speed_individual,
+                ),
+            ),
             smoothing: settings.smoothing,
         }
     }
@@ -80,14 +103,30 @@ impl Stick {
 
     /// Updates behaviour settings without discarding the current deflection.
     pub fn apply_settings(&mut self, settings: &Settings) {
-        self.sens_x = settings.sensitivity * settings.sensitivity_x_pct / 100.0;
-        self.sens_y = settings.sensitivity * settings.sensitivity_y_pct / 100.0;
+        self.sens_x = settings.sensitivity
+            * applied_pct(settings.sensitivity_x_pct, settings.sensitivity_individual)
+            / 100.0;
+        self.sens_y = settings.sensitivity
+            * applied_pct(settings.sensitivity_y_pct, settings.sensitivity_individual)
+            / 100.0;
         self.invert_x = settings.invert_x;
         self.invert_y = settings.invert_y;
         self.deadzone = settings.deadzone;
         self.coupled = settings.coupled;
-        self.center_speed_x = effective_center_speed(settings, settings.center_speed_x_pct);
-        self.center_speed_y = effective_center_speed(settings, settings.center_speed_y_pct);
+        self.center_speed_x = effective_center_speed(
+            settings,
+            applied_pct(
+                settings.center_speed_x_pct,
+                settings.center_speed_individual,
+            ),
+        );
+        self.center_speed_y = effective_center_speed(
+            settings,
+            applied_pct(
+                settings.center_speed_y_pct,
+                settings.center_speed_individual,
+            ),
+        );
         self.smoothing = settings.smoothing;
     }
 
@@ -286,6 +325,59 @@ mod tests {
         stick.add_motion(RelativeAxisCode::REL_Y, 100);
         assert_eq!(stick.tick(1.0), (800, 1600));
         assert_eq!(stick.tick(1.0), (400, 1600));
+    }
+
+    #[test]
+    fn individual_off_applies_general_sensitivity_to_both_axes() {
+        let mut stick = make_stick(|s| {
+            s.sensitivity = 2.0;
+            s.sensitivity_y_pct = 25.0;
+            s.sensitivity_individual = false;
+        });
+        stick.add_motion(RelativeAxisCode::REL_X, 10);
+        stick.add_motion(RelativeAxisCode::REL_Y, 10);
+        assert_eq!(stick.tick(1.0), (320, 320));
+    }
+
+    #[test]
+    fn re_enabling_individual_restores_the_stored_percentages() {
+        let mut stick = make_stick(|s| {
+            s.sensitivity = 2.0;
+            s.sensitivity_y_pct = 25.0;
+            s.sensitivity_individual = false;
+        });
+        stick.add_motion(RelativeAxisCode::REL_X, 10);
+        stick.add_motion(RelativeAxisCode::REL_Y, 10);
+        assert_eq!(stick.tick(1.0), (320, 320));
+
+        // Flipping the flag back on resumes the stored 25% y axis; the pct value was never
+        // overwritten while the flag was off.
+        let updated = Settings {
+            coupled: false,
+            sensitivity: 2.0,
+            sensitivity_y_pct: 25.0,
+            sensitivity_individual: true,
+            ..Settings::default()
+        };
+        stick.apply_settings(&updated);
+        stick.add_motion(RelativeAxisCode::REL_Y, 10);
+        // y = 320 + 10 * 16 * (2.0 * 0.25) = 400; x holds its 320.
+        assert_eq!(stick.tick(1.0), (320, 400));
+    }
+
+    #[test]
+    fn individual_off_applies_general_center_speed_to_both_axes() {
+        let settings = Settings {
+            center_speed: 0.5,
+            center_speed_y_pct: 0.0,
+            center_speed_individual: false,
+            ..Settings::default()
+        };
+        let mut stick = Stick::new(&settings);
+        stick.add_motion(RelativeAxisCode::REL_X, 100);
+        stick.add_motion(RelativeAxisCode::REL_Y, 100);
+        // Both axes center at the general 0.5 rate instead of y holding at 0%.
+        assert_eq!(stick.tick(1.0), (800, 800));
     }
 
     #[test]
