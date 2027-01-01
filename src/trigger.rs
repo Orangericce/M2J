@@ -6,15 +6,60 @@ use std::str::FromStr;
 use anyhow::{Result, bail};
 use evdev::KeyCode;
 
-/// Parses `"BTN_SIDE"` or a combo like `"KEY_LEFTALT+BTN_SIDE"`.
+/// Friendly display names for the keys most likely to appear in a trigger. Anything unmapped
+/// formats and parses as its plain evdev name, so the two directions stay inverse.
+const FRIENDLY: &[(KeyCode, &str)] = &[
+    (KeyCode::KEY_DELETE, "Del"),
+    (KeyCode::KEY_SPACE, "Space"),
+    (KeyCode::KEY_ENTER, "Enter"),
+    (KeyCode::KEY_BACKSPACE, "Backspace"),
+    (KeyCode::KEY_TAB, "Tab"),
+    (KeyCode::KEY_ESC, "Esc"),
+    (KeyCode::KEY_LEFTCTRL, "Left Ctrl"),
+    (KeyCode::KEY_LEFTSHIFT, "Left Shift"),
+    (KeyCode::KEY_LEFTALT, "Left Alt"),
+    (KeyCode::KEY_RIGHTCTRL, "Right Ctrl"),
+    (KeyCode::KEY_RIGHTSHIFT, "Right Shift"),
+    (KeyCode::KEY_RIGHTALT, "Right Alt"),
+    (KeyCode::BTN_LEFT, "Left mouse"),
+    (KeyCode::BTN_RIGHT, "Right mouse"),
+    (KeyCode::BTN_MIDDLE, "Middle mouse"),
+    (KeyCode::BTN_SIDE, "Side mouse"),
+    (KeyCode::BTN_EXTRA, "Extra mouse"),
+];
+
+fn friendly_name(key: KeyCode) -> String {
+    FRIENDLY
+        .iter()
+        .find(|(candidate, _)| *candidate == key)
+        .map(|(_, name)| (*name).to_string())
+        .unwrap_or_else(|| format!("{key:?}"))
+}
+
+/// Maps a friendly name like `"Left mouse"` to its evdev name; unknown names pass through
+/// unchanged (uppercased) for `KeyCode::from_str`.
+fn resolve_key_name(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    FRIENDLY
+        .iter()
+        .find(|(_, friendly)| friendly.to_ascii_lowercase() == lower)
+        .map(|(key, _)| format!("{key:?}"))
+        .unwrap_or_else(|| name.to_ascii_uppercase())
+}
+
+/// Parses `"BTN_SIDE"`, a combo like `"KEY_LEFTALT+BTN_SIDE"`, or friendly names like
+/// `"Left Alt+Space"`. An empty (or blank) spec means "no trigger set" and yields no keys.
 pub fn parse_keys(spec: &str) -> Result<Vec<KeyCode>> {
+    if spec.trim().is_empty() {
+        return Ok(Vec::new());
+    }
     let mut keys = Vec::new();
     for part in spec.split('+') {
         let name = part.trim();
         if name.is_empty() {
             bail!("trigger {spec:?} has an empty key");
         }
-        let key = KeyCode::from_str(&name.to_ascii_uppercase()).map_err(|_| {
+        let key = KeyCode::from_str(&resolve_key_name(name)).map_err(|_| {
             anyhow::anyhow!(
                 "unknown trigger key {name:?} (use evdev names like KEY_F13 or BTN_SIDE)"
             )
@@ -23,15 +68,12 @@ pub fn parse_keys(spec: &str) -> Result<Vec<KeyCode>> {
             keys.push(key);
         }
     }
-    if keys.is_empty() {
-        bail!("trigger cannot be empty");
-    }
     Ok(keys)
 }
 
 pub fn format_keys(keys: &[KeyCode]) -> String {
     keys.iter()
-        .map(|key| format!("{key:?}"))
+        .map(|key| friendly_name(*key))
         .collect::<Vec<_>>()
         .join("+")
 }
@@ -61,13 +103,15 @@ impl Trigger {
     }
 }
 
-/// True once every trigger key is held on at least one watched device.
+/// True once every trigger key is held on at least one watched device. An empty trigger (no
+/// trigger set) is never complete, so the joystick stays inactive until it is re-bound.
 pub fn combo_complete(keys: &[KeyCode], pressed_by_device: &[HashSet<KeyCode>]) -> bool {
-    keys.iter().all(|key| {
-        pressed_by_device
-            .iter()
-            .any(|pressed| pressed.contains(key))
-    })
+    !keys.is_empty()
+        && keys.iter().all(|key| {
+            pressed_by_device
+                .iter()
+                .any(|pressed| pressed.contains(key))
+        })
 }
 
 #[cfg(test)]
@@ -87,13 +131,42 @@ mod tests {
         );
         assert_eq!(
             format_keys(&[KeyCode::KEY_LEFTALT, KeyCode::BTN_SIDE]),
-            "KEY_LEFTALT+BTN_SIDE"
+            "Left Alt+Side mouse"
+        );
+    }
+
+    #[test]
+    fn empty_trigger_means_not_set() {
+        assert_eq!(parse_keys("").unwrap(), Vec::new());
+        assert_eq!(parse_keys("   ").unwrap(), Vec::new());
+        assert_eq!(format_keys(&[]), "");
+        assert!(!combo_complete(&[], &[HashSet::new()]));
+    }
+
+    #[test]
+    fn friendly_labels_round_trip() {
+        for spec in ["Del", "Space", "Left mouse", "Left Alt+Space", "left mouse"] {
+            let keys = parse_keys(spec).unwrap();
+            assert!(!keys.is_empty(), "{spec:?}");
+            assert_eq!(
+                parse_keys(&format_keys(&keys)).unwrap(),
+                keys,
+                "round trip failed for {spec:?}"
+            );
+        }
+        assert_eq!(format_keys(&[KeyCode::KEY_DELETE]), "Del");
+        assert_eq!(format_keys(&[KeyCode::KEY_SPACE]), "Space");
+        assert_eq!(format_keys(&[KeyCode::BTN_LEFT]), "Left mouse");
+        // Unmapped keys keep their evdev names in both directions.
+        assert_eq!(format_keys(&[KeyCode::KEY_F13]), "KEY_F13");
+        assert_eq!(
+            parse_keys("KEY_F13+BTN_EXTRA").unwrap(),
+            vec![KeyCode::KEY_F13, KeyCode::BTN_EXTRA]
         );
     }
 
     #[test]
     fn rejects_bad_triggers() {
-        assert!(parse_keys("").is_err());
         assert!(parse_keys("BTN_SIDE+").is_err());
         assert!(parse_keys("NOT_A_KEY").is_err());
         assert!(Trigger::parse("KEY_FOOBAR").is_err());

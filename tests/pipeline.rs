@@ -260,12 +260,11 @@ fn toggle_trigger_grabs_maps_and_releases_mouse() {
     let (mouse_path, mut mouse) = fake_mouse();
     let config = TempConfig::new(
         r#"
-version = 2
+version = 3
 trigger = "BTN_SIDE"
 trigger_mode = "toggle"
 coupled = false
-sensitivity_x = 2.0
-sensitivity_y = 2.0
+sensitivity = 2.0
 polling_hz = 500
 "#,
     );
@@ -357,12 +356,11 @@ fn hold_mode_combo_can_span_mouse_and_keyboard() {
     let mut keyboard = fake_keyboard();
     let config = TempConfig::new(
         r#"
-version = 2
+version = 3
 trigger = "KEY_LEFTALT+BTN_SIDE"
 trigger_mode = "hold"
 coupled = false
-sensitivity_x = 2.0
-sensitivity_y = 2.0
+sensitivity = 2.0
 polling_hz = 500
 "#,
     );
@@ -408,12 +406,11 @@ fn coupled_mode_springs_back_while_active() {
     let (mouse_path, mut mouse) = fake_mouse();
     let config = TempConfig::new(
         r#"
-version = 2
+version = 3
 trigger = "BTN_SIDE"
 trigger_mode = "toggle"
 coupled = true
-center_speed_x = 0.99
-center_speed_y = 0.99
+center_speed = 0.99
 polling_hz = 60
 "#,
     );
@@ -442,7 +439,7 @@ fn mouse_disconnect_recenters_and_exits() {
     let (mouse_path, mut mouse) = fake_mouse();
     let config = TempConfig::new(
         r#"
-version = 2
+version = 3
 trigger = "BTN_SIDE"
 trigger_mode = "toggle"
 coupled = false
@@ -486,12 +483,11 @@ fn saved_mouse_is_remembered_and_name_checked() {
     let (mouse_path, mut mouse) = fake_mouse();
     let config = TempConfig::new(
         r#"
-version = 2
+version = 3
 trigger = "BTN_SIDE"
 trigger_mode = "toggle"
 coupled = false
-sensitivity_x = 2.0
-sensitivity_y = 2.0
+sensitivity = 2.0
 polling_hz = 500
 
 [mouse]

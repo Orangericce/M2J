@@ -46,6 +46,12 @@ pub struct Stick {
     smoothing: f64,
 }
 
+/// General center speed scaled by one axis percentage, clamped to the valid 0..=1 range
+/// (the tick math needs a non-negative base).
+pub(crate) fn effective_center_speed(settings: &Settings, pct: f64) -> f64 {
+    (settings.center_speed * pct / 100.0).clamp(0.0, 1.0)
+}
+
 impl Stick {
     pub fn new(settings: &Settings) -> Self {
         Self {
@@ -53,14 +59,14 @@ impl Stick {
             y: 0.0,
             out_x: 0.0,
             out_y: 0.0,
-            sens_x: settings.sensitivity_x,
-            sens_y: settings.sensitivity_y,
+            sens_x: settings.sensitivity * settings.sensitivity_x_pct / 100.0,
+            sens_y: settings.sensitivity * settings.sensitivity_y_pct / 100.0,
             invert_x: settings.invert_x,
             invert_y: settings.invert_y,
             deadzone: settings.deadzone,
             coupled: settings.coupled,
-            center_speed_x: settings.center_speed_x,
-            center_speed_y: settings.center_speed_y,
+            center_speed_x: effective_center_speed(settings, settings.center_speed_x_pct),
+            center_speed_y: effective_center_speed(settings, settings.center_speed_y_pct),
             smoothing: settings.smoothing,
         }
     }
@@ -74,14 +80,14 @@ impl Stick {
 
     /// Updates behaviour settings without discarding the current deflection.
     pub fn apply_settings(&mut self, settings: &Settings) {
-        self.sens_x = settings.sensitivity_x;
-        self.sens_y = settings.sensitivity_y;
+        self.sens_x = settings.sensitivity * settings.sensitivity_x_pct / 100.0;
+        self.sens_y = settings.sensitivity * settings.sensitivity_y_pct / 100.0;
         self.invert_x = settings.invert_x;
         self.invert_y = settings.invert_y;
         self.deadzone = settings.deadzone;
         self.coupled = settings.coupled;
-        self.center_speed_x = settings.center_speed_x;
-        self.center_speed_y = settings.center_speed_y;
+        self.center_speed_x = effective_center_speed(settings, settings.center_speed_x_pct);
+        self.center_speed_y = effective_center_speed(settings, settings.center_speed_y_pct);
         self.smoothing = settings.smoothing;
     }
 
@@ -186,8 +192,8 @@ mod tests {
     #[test]
     fn sensitivity_scales_each_axis_independently() {
         let mut stick = make_stick(|s| {
-            s.sensitivity_x = 2.0;
-            s.sensitivity_y = 0.5;
+            s.sensitivity = 2.0;
+            s.sensitivity_y_pct = 25.0;
         });
         stick.add_motion(RelativeAxisCode::REL_X, 10);
         stick.add_motion(RelativeAxisCode::REL_Y, 10);
@@ -243,8 +249,7 @@ mod tests {
     #[test]
     fn coupled_springs_back_and_snaps_to_center() {
         let settings = Settings {
-            center_speed_x: 0.5,
-            center_speed_y: 0.5,
+            center_speed: 0.5,
             ..Settings::default()
         };
         let mut stick = Stick::new(&settings);
@@ -272,8 +277,8 @@ mod tests {
     #[test]
     fn center_speed_scales_axes_independently() {
         let settings = Settings {
-            center_speed_x: 0.5,
-            center_speed_y: 0.0,
+            center_speed: 0.5,
+            center_speed_y_pct: 0.0,
             ..Settings::default()
         };
         let mut stick = Stick::new(&settings);
@@ -286,8 +291,7 @@ mod tests {
     #[test]
     fn center_speed_one_snaps_in_one_tick() {
         let settings = Settings {
-            center_speed_x: 1.0,
-            center_speed_y: 1.0,
+            center_speed: 1.0,
             ..Settings::default()
         };
         let mut stick = Stick::new(&settings);
@@ -299,8 +303,7 @@ mod tests {
     #[test]
     fn centering_and_smoothing_are_polling_rate_independent() {
         let settings = Settings {
-            center_speed_x: 0.5,
-            center_speed_y: 0.5,
+            center_speed: 0.5,
             smoothing: 0.5,
             ..Settings::default()
         };
@@ -329,7 +332,7 @@ mod tests {
     #[test]
     fn apply_settings_updates_behaviour_and_preserves_deflection() {
         let mut stick = make_stick(|s| {
-            s.sensitivity_x = 1.0;
+            s.sensitivity = 1.0;
         });
         stick.add_motion(RelativeAxisCode::REL_X, 10);
         assert_eq!(stick.tick(1.0), (160, 0));
@@ -337,7 +340,7 @@ mod tests {
 
         let updated = Settings {
             coupled: false,
-            sensitivity_x: 2.0,
+            sensitivity: 2.0,
             invert_x: true,
             ..Settings::default()
         };

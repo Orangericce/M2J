@@ -5,8 +5,8 @@ like DCS — and any other game that reads joystick input, including Steam (nati
 
 **Status: pre-alpha.** Phases 1–3 work: the headless input pipeline, the behaviour core and the
 windowed Rune UI (live visualizer, settings, trigger capture, preset manager, mouse picker) are
-covered by unit and fake-device tests; Phases 1–2 have been tested in War Thunder. The UI layout
-and look are polished after Phase 3. See [Roadmap](#roadmap).
+covered by unit and fake-device tests; Phases 1–2 have been tested in War Thunder. The UI has had
+its post-Phase-3 polish pass. See [Roadmap](#roadmap).
 
 ## Goals
 
@@ -44,18 +44,22 @@ that draws nothing when idle.
 - Mouse buttons mapped to standard joystick buttons (LMB = trigger/button 0, RMB = thumb/button 1,
   MMB = thumb 2/button 2, side = top/button 3, extra = top 2/button 4); trigger keys are reserved
   and not forwarded as joystick buttons
-- Coupled (stick returns to center at *Center speed*, X/Y adjustable separately) / Uncoupled
-  (stays where you left it)
+- Coupled (stick returns to center at *Center speed*) / Uncoupled (stays where you left it)
 - Trigger toggle: Toggle (press on / press off) or Hold (on while held), any key/mouse button/combo
-- Sensitivity X / Y (default 1.0) with optional Per-axis sensitivity
+- Sensitivity (default 1.0) with optional per-axis percentages; Center speed with optional
+  per-axis percentages
 - Deadzone, Invert X / Invert Y, Smoothing, Polling rate (default 500 Hz), TOML config, presets
 - Deactivating returns the stick to center; mouse disconnect deactivates automatically
 
 **UI (Phase 3)**
 - Live joystick visualizer: shows the virtual stick position even while inactive; renders
   nothing while the window is hidden or minimized
-- Settings and trigger capture widget ("Set trigger": press any key, mouse button or combo)
-- Presets: named, saved/loaded/deleted, imported; all settings included
+- Settings and trigger capture widget ("Set trigger": press any key, mouse button or combo;
+  Del clears the trigger, Escape cancels)
+- Numeric input beside every slider; per-axis sensitivity and center speed as percentages of
+  the general value via an Individual toggle
+- Presets: named, saved/loaded/deleted, imported and exported through native file dialogs;
+  all settings included
 - Mouse device picker; every setting auto-saved and restored on next launch
 
 **Quality of life**
@@ -68,7 +72,7 @@ that draws nothing when idle.
 **Parked for later**
 - Response curve (exponent)
 - Configurable button mapping
-- Per-app auto preset, preset export, CLI verbs, packaging (AUR), UI layout/look
+- Per-app auto preset, CLI verbs, packaging (AUR), two-pane UI layout redesign
 - Visualizer-only round gate: option to draw the reachable area as a circle (drawing only;
   stick motion stays square-axis)
 
@@ -98,14 +102,16 @@ On first run the config file is created at `~/.config/m2j/config.toml` (or
 `$XDG_CONFIG_HOME/m2j/config.toml`) with every setting at its default:
 
 ```toml
-version = 2
+version = 3
 trigger = "KEY_LEFTALT+KEY_SPACE"
 trigger_mode = "toggle"   # toggle | hold
 coupled = true
-center_speed_x = 0.9
-center_speed_y = 0.9
-sensitivity_x = 1.0
-sensitivity_y = 1.0
+center_speed = 0.9
+center_speed_x_pct = 100.0
+center_speed_y_pct = 100.0
+sensitivity = 1.0
+sensitivity_x_pct = 100.0
+sensitivity_y_pct = 100.0
 deadzone = 0.0
 invert_x = false
 invert_y = false
@@ -113,8 +119,8 @@ smoothing = 0.0
 polling_hz = 500
 ```
 
-Keep `version = 2` in the config; older Phase 2 configs (v1, where centering and smoothing were
-stored per 60 Hz tick) are migrated automatically on load.
+Keep `version = 3` in the config; older configs (v2, with per-axis sensitivity and center speed,
+v1, where centering and smoothing were stored per 60 Hz tick) are migrated automatically on load.
 
 The selected mouse is remembered in the same config file (not part of presets):
 
@@ -135,22 +141,28 @@ and the UI asks you to pick a device again instead of exiting.
   `KEY_LEFTALT+BTN_SIDE`, `KEY_F13`. Keyboard keys, mouse buttons and combos across devices
   are watched through evdev, so the trigger works on any compositor. The trigger press also
   reaches the focused app (pick one your games don't use) and trigger keys are not forwarded
-  as joystick buttons.
+  as joystick buttons. An empty trigger disables the joystick until a new one is set; in the UI,
+  pressing Del during capture clears it.
 - **trigger_mode**: `toggle` activates on press and deactivates on the next press; `hold` is
   active only while the trigger combo is held.
-- **coupled**: `true` springs the stick back toward center at `center_speed_x/y` while active;
+- **coupled**: `true` springs the stick back toward center at `center_speed` while active;
   `false` holds the stick where you left it. Deactivation always recenters.
-- **center_speed_x / center_speed_y**: fraction of remaining deflection removed per second
-  (0..1, default 0.9 each; 0.9 removes 90% per second, 1 snaps instantly, 0 disables centering).
-  Based on real elapsed time, so feel does not change with polling rate or timer jitter.
+- **center_speed**: fraction of remaining deflection removed per second (0..1, default 0.9;
+  0.9 removes 90% per second, 1 snaps instantly, 0 disables centering). Based on real elapsed
+  time, so feel does not change with polling rate or timer jitter. `center_speed_x_pct` and
+  `center_speed_y_pct` scale it per axis as percentages of the general value (0..200, default
+  100 each).
+- **sensitivity**: general stick sensitivity (default 1.0). `sensitivity_x_pct` and
+  `sensitivity_y_pct` scale it per axis as percentages of the general value (0..200, default
+  100 each; 0 disables that axis).
 - **deadzone**: fraction of full axis ignored around center (0..0.95, default 0), with the
   remaining range rescaled.
 - **smoothing**: fraction of previous output retained per second (0..<1, 0 = off; higher is
   smoother). Based on real elapsed time.
 - **polling_hz**: timer-driven output/centering rate, 1..1000 Hz (default 500).
 
-Options: `--list`, `--device <PATH|NAME>`, `--config <PATH>`, `--sensitivity <F>` (overrides both
-axes), `--trigger <COMBO>`, `--trigger-mode <toggle|hold>`, `--preset <NAME>`,
+Options: `--list`, `--device <PATH|NAME>`, `--config <PATH>`, `--sensitivity <F>` (sets the
+general sensitivity), `--trigger <COMBO>`, `--trigger-mode <toggle|hold>`, `--preset <NAME>`,
 `--save-preset <NAME>`, `--import-preset <FILE>`, `--headless`, `--help`. Without `--headless`
 the windowed Rune UI runs (the default); `--headless` runs the blocking core loop that prints
 status to stdout. In the UI, CLI overrides such as `--sensitivity`, `--trigger` and `--preset`
@@ -162,7 +174,8 @@ Presets are stored under `[presets.<name>]` in the config file and include all s
 `--save-preset <NAME>` saves the effective settings (config/preset plus CLI overrides) and
 exits; `--import-preset <FILE>` imports a settings TOML file as a preset named after its file
 stem and exits; `--preset <NAME>` loads one for the run. In the UI, presets are managed in the
-Presets section (save, load, delete, import a file). In headless mode, press Ctrl+C to quit and
+Presets section (save, load, delete, and import/export through native file dialogs; exported
+files are versioned TOML that migrate on import). In headless mode, press Ctrl+C to quit and
 release everything.
 
 ## Roadmap

@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::trigger;
 
-/// Bumped when settings semantics change; v1 stored center/smoothing per 60 Hz tick.
-const CONFIG_VERSION: u32 = 2;
+/// Bumped when settings semantics change; v1 stored center/smoothing per 60 Hz tick, v2 stored
+/// sensitivity and center speed per axis, v3 stores a general value plus per-axis percentages.
+const CONFIG_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,10 +26,13 @@ pub struct Settings {
     pub trigger_mode: TriggerMode,
     pub coupled: bool,
     /// Fraction of the remaining deflection removed per second (0..=1).
-    pub center_speed_x: f64,
-    pub center_speed_y: f64,
-    pub sensitivity_x: f64,
-    pub sensitivity_y: f64,
+    pub center_speed: f64,
+    /// Per-axis multipliers of the general values, in percent (0..=200).
+    pub center_speed_x_pct: f64,
+    pub center_speed_y_pct: f64,
+    pub sensitivity: f64,
+    pub sensitivity_x_pct: f64,
+    pub sensitivity_y_pct: f64,
     /// Fraction of full deflection ignored around center (0..=0.95).
     pub deadzone: f64,
     pub invert_x: bool,
@@ -44,10 +48,12 @@ impl Default for Settings {
             trigger: "KEY_LEFTALT+KEY_SPACE".to_string(),
             trigger_mode: TriggerMode::Toggle,
             coupled: true,
-            center_speed_x: 0.9,
-            center_speed_y: 0.9,
-            sensitivity_x: 1.0,
-            sensitivity_y: 1.0,
+            center_speed: 0.9,
+            center_speed_x_pct: 100.0,
+            center_speed_y_pct: 100.0,
+            sensitivity: 1.0,
+            sensitivity_x_pct: 100.0,
+            sensitivity_y_pct: 100.0,
             deadzone: 0.0,
             invert_x: false,
             invert_y: false,
@@ -60,20 +66,20 @@ impl Default for Settings {
 impl Settings {
     pub fn validate(&self) -> Result<()> {
         trigger::parse_keys(&self.trigger).context("invalid trigger")?;
-        for (name, value) in [
-            ("sensitivity_x", self.sensitivity_x),
-            ("sensitivity_y", self.sensitivity_y),
-        ] {
-            if !value.is_finite() || value <= 0.0 {
-                bail!("{name} must be a finite number > 0");
-            }
+        if !self.sensitivity.is_finite() || self.sensitivity <= 0.0 {
+            bail!("sensitivity must be a finite number > 0");
+        }
+        if !self.center_speed.is_finite() || !(0.0..=1.0).contains(&self.center_speed) {
+            bail!("center_speed must be between 0 and 1");
         }
         for (name, value) in [
-            ("center_speed_x", self.center_speed_x),
-            ("center_speed_y", self.center_speed_y),
+            ("sensitivity_x_pct", self.sensitivity_x_pct),
+            ("sensitivity_y_pct", self.sensitivity_y_pct),
+            ("center_speed_x_pct", self.center_speed_x_pct),
+            ("center_speed_y_pct", self.center_speed_y_pct),
         ] {
-            if !value.is_finite() || !(0.0..=1.0).contains(&value) {
-                bail!("{name} must be between 0 and 1");
+            if !value.is_finite() || !(0.0..=200.0).contains(&value) {
+                bail!("{name} must be between 0 and 200");
             }
         }
         if !self.deadzone.is_finite() || !(0.0..=0.95).contains(&self.deadzone) {
@@ -86,6 +92,22 @@ impl Settings {
             bail!("polling_hz must be between 1 and 1000");
         }
         Ok(())
+    }
+
+    /// Serializes as a standalone versioned preset file so future config migrations apply on
+    /// import.
+    pub fn to_preset_toml(&self) -> Result<String> {
+        #[derive(Serialize)]
+        struct PresetFile {
+            version: u32,
+            #[serde(flatten)]
+            settings: Settings,
+        }
+        toml::to_string_pretty(&PresetFile {
+            version: CONFIG_VERSION,
+            settings: self.clone(),
+        })
+        .context("cannot serialize preset")
     }
 }
 
@@ -158,6 +180,56 @@ fn migrate_v1_settings(table: &mut toml::Table) {
     }
 }
 
+/// Converts v2 per-axis `sensitivity_x/y` and `center_speed_x/y` keys into the v3 general value
+/// plus per-axis percentages. Missing axes are filled from the v2 defaults before the ratio
+/// math, so the larger configured axis becomes the general value.
+fn migrate_v2_to_v3(table: &mut toml::Table) {
+    migrate_v2_axis_pair(table, "sensitivity", "sensitivity_x", "sensitivity_y", 1.0);
+    migrate_v2_axis_pair(
+        table,
+        "center_speed",
+        "center_speed_x",
+        "center_speed_y",
+        0.9,
+    );
+}
+
+fn migrate_v2_axis_pair(
+    table: &mut toml::Table,
+    general: &str,
+    x_key: &str,
+    y_key: &str,
+    fallback: f64,
+) {
+    // Only tables that still carry per-axis keys need converting; already-v3 tables keep theirs.
+    if !table.contains_key(x_key) && !table.contains_key(y_key) {
+        return;
+    }
+    let x = table
+        .remove(x_key)
+        .and_then(|value| value.as_float())
+        .unwrap_or(fallback);
+    let y = table
+        .remove(y_key)
+        .and_then(|value| value.as_float())
+        .unwrap_or(fallback);
+    let general_value = x.max(y);
+    let (general_value, x_pct, y_pct) = if general_value > 0.0 {
+        (
+            general_value,
+            x / general_value * 100.0,
+            y / general_value * 100.0,
+        )
+    } else {
+        // Both axes 0 (only reachable via a hand-edited v2 file): keep the pair neutral at
+        // 100% and restore the old default magnitude so validation passes.
+        (fallback, 100.0, 100.0)
+    };
+    table.insert(general.to_string(), toml::Value::Float(general_value));
+    table.insert(format!("{general}_x_pct"), toml::Value::Float(x_pct));
+    table.insert(format!("{general}_y_pct"), toml::Value::Float(y_pct));
+}
+
 fn table_version(table: &toml::Table) -> Result<i64> {
     match table.get("version") {
         Some(value) => value
@@ -167,20 +239,36 @@ fn table_version(table: &toml::Table) -> Result<i64> {
     }
 }
 
+/// Applies the migration chain for one table (the top-level config or one preset) from
+/// `version` up to the current one. In v3 `center_speed` is a real field, so the legacy
+/// per-tick conversion only runs for tables older than v3.
+fn migrate_table(table: &mut toml::Table, version: i64) {
+    if version < 2 {
+        migrate_v1_settings(table);
+    } else if version < i64::from(CONFIG_VERSION) {
+        migrate_legacy_center_speed(table);
+    }
+    if version < i64::from(CONFIG_VERSION) {
+        migrate_v2_to_v3(table);
+    }
+}
+
 fn parse_settings(text: &str) -> Result<Settings> {
     let mut table: toml::Table = toml::from_str(text)?;
     let version = match table.get("version") {
         Some(_) => table_version(&table)?,
-        None => i64::from(CONFIG_VERSION),
+        // Version-less files predate the version key; a `center_speed` key there is the
+        // Phase 2 legacy per-tick one, so run the legacy and v2 conversions for them.
+        None => {
+            migrate_legacy_center_speed(&mut table);
+            migrate_v2_to_v3(&mut table);
+            i64::from(CONFIG_VERSION)
+        }
     };
     if version > i64::from(CONFIG_VERSION) {
         bail!("config version {version} is newer than supported version {CONFIG_VERSION}");
     }
-    if version < i64::from(CONFIG_VERSION) {
-        migrate_v1_settings(&mut table);
-    } else {
-        migrate_legacy_center_speed(&mut table);
-    }
+    migrate_table(&mut table, version);
     table.remove("version");
     Ok(toml::Value::Table(table).try_into()?)
 }
@@ -193,12 +281,12 @@ fn parse_config(text: &str) -> Result<(Config, bool)> {
     }
     let migrated = version < i64::from(CONFIG_VERSION);
     if migrated {
-        migrate_v1_settings(&mut table);
+        migrate_table(&mut table, version);
         if let Some(presets) = table.get_mut("presets").and_then(toml::Value::as_table_mut) {
             let names: Vec<String> = presets.keys().cloned().collect();
             for name in names {
                 if let Some(preset) = presets.get_mut(&name).and_then(toml::Value::as_table_mut) {
-                    migrate_v1_settings(preset);
+                    migrate_table(preset, version);
                 }
             }
         }
@@ -322,14 +410,16 @@ mod tests {
         assert_eq!(config.settings, Settings::default());
         let text = std::fs::read_to_string(&path).unwrap();
         for key in [
-            "version = 2",
+            "version = 3",
             "trigger = \"KEY_LEFTALT+KEY_SPACE\"",
             "trigger_mode = \"toggle\"",
             "coupled = true",
-            "center_speed_x = 0.9",
-            "center_speed_y = 0.9",
-            "sensitivity_x = 1.0",
-            "sensitivity_y = 1.0",
+            "center_speed = 0.9",
+            "center_speed_x_pct = 100.0",
+            "center_speed_y_pct = 100.0",
+            "sensitivity = 1.0",
+            "sensitivity_x_pct = 100.0",
+            "sensitivity_y_pct = 100.0",
             "deadzone = 0.0",
             "invert_x = false",
             "invert_y = false",
@@ -342,7 +432,7 @@ mod tests {
         let preset = Settings {
             trigger: "KEY_F13".to_string(),
             trigger_mode: TriggerMode::Hold,
-            sensitivity_x: 2.0,
+            sensitivity: 2.0,
             ..Settings::default()
         };
         config.save_preset("war-thunder", preset.clone()).unwrap();
@@ -365,18 +455,19 @@ mod tests {
     fn partial_config_fills_defaults() {
         let dir = temp_dir("partial");
         let path = dir.join("config.toml");
-        std::fs::write(&path, "trigger = \"KEY_F13\"\nsensitivity_y = 0.5\n").unwrap();
+        std::fs::write(&path, "trigger = \"KEY_F13\"\nsensitivity_y_pct = 50\n").unwrap();
 
         let config = Config::load_or_init(&path).unwrap();
         assert_eq!(config.settings.trigger, "KEY_F13");
-        assert_eq!(config.settings.sensitivity_y, 0.5);
-        assert_eq!(config.settings.center_speed_x, 0.9);
+        assert_eq!(config.settings.sensitivity_y_pct, 50.0);
+        assert_eq!(config.settings.sensitivity, 1.0);
+        assert_eq!(config.settings.center_speed_x_pct, 100.0);
         assert_eq!(config.settings.polling_hz, 500);
         assert!(config.settings.coupled);
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
-                .contains("version = 2")
+                .contains("version = 3")
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -395,16 +486,18 @@ mod tests {
         let config = Config::load_or_init(&path).unwrap();
         let expected_center = 1.0 - 0.96f64.powf(60.0);
         let expected_smoothing = 0.99f64.powf(60.0);
-        assert!((config.settings.center_speed_x - expected_center).abs() < 1e-9);
-        assert!((config.settings.center_speed_y - expected_center).abs() < 1e-9);
+        assert!((config.settings.center_speed - expected_center).abs() < 1e-9);
+        assert_eq!(config.settings.center_speed_x_pct, 100.0);
+        assert_eq!(config.settings.center_speed_y_pct, 100.0);
         assert!((config.settings.smoothing - expected_smoothing).abs() < 1e-9);
         let preset = config.load_preset("old").unwrap();
-        assert!((preset.center_speed_x - expected_center).abs() < 1e-9);
-        assert!((preset.center_speed_y - expected_center).abs() < 1e-9);
+        assert!((preset.center_speed - expected_center).abs() < 1e-9);
+        assert_eq!(preset.center_speed_x_pct, 100.0);
+        assert_eq!(preset.center_speed_y_pct, 100.0);
 
-        // Migration is persisted as v2, so a reload does not convert the values again.
+        // Migration is persisted as v3, so a reload does not convert the values again.
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains("version = 2"));
+        assert!(saved.contains("version = 3"));
         let reloaded = Config::load_or_init(&path).unwrap();
         assert_eq!(reloaded.settings, config.settings);
         assert_eq!(reloaded.load_preset("old").unwrap(), preset);
@@ -419,8 +512,53 @@ mod tests {
         std::fs::write(&path, "center_speed_x = 0.04\ncenter_speed_y = 0.02\n").unwrap();
 
         let config = Config::load_or_init(&path).unwrap();
-        assert!((config.settings.center_speed_x - (1.0 - 0.96f64.powf(60.0))).abs() < 1e-9);
-        assert!((config.settings.center_speed_y - (1.0 - 0.98f64.powf(60.0))).abs() < 1e-9);
+        let expected_x = 1.0 - 0.96f64.powf(60.0);
+        let expected_y = 1.0 - 0.98f64.powf(60.0);
+        assert!((config.settings.center_speed - expected_x).abs() < 1e-9);
+        assert_eq!(config.settings.center_speed_x_pct, 100.0);
+        assert!(
+            (config.settings.center_speed_y_pct - expected_y / expected_x * 100.0).abs() < 1e-9
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_config_migrates_per_axis_values_to_general_and_percentages() {
+        let dir = temp_dir("v2-axes");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "version = 2\nsensitivity_x = 2.0\nsensitivity_y = 0.5\ncenter_speed_x = 0.8\ncenter_speed_y = 0.2\n",
+        )
+        .unwrap();
+
+        let config = Config::load_or_init(&path).unwrap();
+        assert_eq!(config.settings.sensitivity, 2.0);
+        assert_eq!(config.settings.sensitivity_x_pct, 100.0);
+        assert_eq!(config.settings.sensitivity_y_pct, 25.0);
+        assert!((config.settings.center_speed - 0.8).abs() < 1e-9);
+        assert_eq!(config.settings.center_speed_x_pct, 100.0);
+        assert!((config.settings.center_speed_y_pct - 25.0).abs() < 1e-9);
+
+        // Migration is persisted, so a reload does not convert the values again.
+        let reloaded = Config::load_or_init(&path).unwrap();
+        assert_eq!(reloaded.settings, config.settings);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_partial_axis_migration_fills_missing_axis_from_default() {
+        let dir = temp_dir("v2-partial");
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "version = 2\nsensitivity_x = 2.0\n").unwrap();
+
+        let config = Config::load_or_init(&path).unwrap();
+        // Missing y axis falls back to the v2 default of 1.0 before the ratio math.
+        assert_eq!(config.settings.sensitivity, 2.0);
+        assert_eq!(config.settings.sensitivity_x_pct, 100.0);
+        assert_eq!(config.settings.sensitivity_y_pct, 50.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -444,25 +582,49 @@ mod tests {
     }
 
     #[test]
+    fn exported_preset_toml_roundtrips_through_import() {
+        let dir = temp_dir("export");
+        let path = dir.join("config.toml");
+        let preset_file = dir.join("exported.toml");
+        let settings = Settings {
+            trigger: "BTN_SIDE".to_string(),
+            sensitivity: 1.5,
+            sensitivity_y_pct: 50.0,
+            ..Settings::default()
+        };
+        std::fs::write(&preset_file, settings.to_preset_toml().unwrap()).unwrap();
+
+        let mut config = Config::load_or_init(&path).unwrap();
+        config.import_preset(&preset_file).unwrap();
+        assert_eq!(config.load_preset("exported").unwrap(), settings);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn validation_rejects_bad_values() {
         let mut settings = Settings::default();
         settings.validate().unwrap();
 
         let bad = [
             Settings {
-                sensitivity_x: 0.0,
+                sensitivity: 0.0,
                 ..Settings::default()
             },
             Settings {
-                sensitivity_y: f64::NAN,
+                sensitivity: f64::NAN,
                 ..Settings::default()
             },
             Settings {
-                center_speed_x: 1.5,
+                sensitivity_x_pct: 250.0,
                 ..Settings::default()
             },
             Settings {
-                center_speed_y: f64::NAN,
+                center_speed_x_pct: f64::NAN,
+                ..Settings::default()
+            },
+            Settings {
+                center_speed: 1.5,
                 ..Settings::default()
             },
             Settings {
@@ -490,6 +652,13 @@ mod tests {
         }
 
         settings.deadzone = 0.95;
+        settings.validate().unwrap();
+        // An empty trigger means "no trigger set" and is valid.
+        settings.trigger = String::new();
+        settings.validate().unwrap();
+        settings.trigger = "KEY_F13".to_string();
+        // A 0% axis is allowed (it disables the axis).
+        settings.sensitivity_x_pct = 0.0;
         settings.validate().unwrap();
     }
 }

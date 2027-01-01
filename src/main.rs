@@ -30,8 +30,8 @@ OPTIONS:
     -l, --list                     List input devices and exit
     -d, --device <PATH|NAME>       Mouse to grab (default: last selected mouse, else auto-pick)
     -c, --config <PATH>            Config file (default: ~/.config/m2j/config.toml)
-    -s, --sensitivity <F>          Override sensitivity for both axes, > 0
-        --trigger <COMBO>          Trigger keys, e.g. KEY_LEFTALT+KEY_SPACE or BTN_SIDE
+    -s, --sensitivity <F>          Set the general sensitivity, > 0
+        --trigger <COMBO>          Trigger keys, e.g. Left Alt+Space or BTN_SIDE; empty clears
         --trigger-mode <MODE>      toggle (default) or hold
         --preset <NAME>            Load a named preset from the config file
         --save-preset <NAME>       Save the effective settings as a named preset and exit
@@ -41,9 +41,9 @@ OPTIONS:
 
 The windowed Rune UI is the default. Rune tooling flags such as --snap, --tree and --script
 are accepted and passed through to Rune; pass a bare -- before other arguments.
-The config file holds every setting (trigger, trigger_mode, coupled, center_speed_x/y,
-sensitivity_x/y, deadzone, invert_x/y, smoothing, polling_hz), the last selected mouse and
-named presets. The default trigger is KEY_LEFTALT+KEY_SPACE. The joystick is created at
+The config file holds every setting (trigger, trigger_mode, coupled, center_speed,
+sensitivity, deadzone, invert_x/y, smoothing, polling_hz), the last selected mouse and
+named presets. The default trigger is Left Alt+Space. The joystick is created at
 startup; the mouse stays free until the trigger activates it, then is grabbed and
 re-centered on every deactivation. Ctrl+C quits and releases everything.
 ";
@@ -125,8 +125,7 @@ fn run() -> Result<()> {
         None => config.settings.clone(),
     };
     if let Some(sensitivity) = args.sensitivity {
-        settings.sensitivity_x = sensitivity;
-        settings.sensitivity_y = sensitivity;
+        settings.sensitivity = sensitivity;
     }
     if let Some(spec) = &args.trigger {
         settings.trigger = spec.clone();
@@ -202,7 +201,10 @@ fn run_headless(
 
     let label = trigger.label();
     let mut engine = Engine::new(&settings, trigger);
-    println!("inactive — mouse free (trigger {label}) — Ctrl+C quits");
+    println!(
+        "inactive — mouse free ({}) — Ctrl+C quits",
+        crate::worker::trigger_detail(&label)
+    );
 
     // Ctrl+C terminates the process; the kernel releases the grab and destroys the uinput
     // device when the file descriptors close, so no signal handler is needed.
@@ -328,8 +330,18 @@ fn run_headless(
 fn print_notices(engine: &mut Engine) {
     for notice in engine.take_notices() {
         match notice {
-            Notice::Active { label } => println!("active — mouse grabbed (trigger {label})"),
-            Notice::Inactive { label } => println!("inactive — mouse released (trigger {label})"),
+            Notice::Active { label } => {
+                println!(
+                    "active — mouse grabbed ({})",
+                    crate::worker::trigger_detail(&label)
+                )
+            }
+            Notice::Inactive { label } => {
+                println!(
+                    "inactive — mouse released ({})",
+                    crate::worker::trigger_detail(&label)
+                )
+            }
             Notice::GrabFailed { error } => {
                 eprintln!("m2j: cannot grab mouse ({error}); staying inactive")
             }

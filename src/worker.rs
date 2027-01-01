@@ -26,6 +26,15 @@ use crate::ui::{DOT_RANGE, MouseEntry, NoticeKind, SharedLive, UiState, UiUpdate
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
 
+/// The trigger clause of a status line; an empty trigger label means none is set.
+pub(crate) fn trigger_detail(label: &str) -> String {
+    if label.is_empty() {
+        "no trigger set".to_string()
+    } else {
+        format!("trigger {label}")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SaveMode {
     Debounced,
@@ -172,6 +181,8 @@ enum CaptureAction {
     None,
     Cancel,
     Commit(Vec<KeyCode>),
+    /// Del pressed while capturing: drop the trigger entirely ("no trigger set").
+    Clear,
 }
 
 #[derive(Debug)]
@@ -202,6 +213,10 @@ impl CaptureLogic {
         };
         match value {
             1 => {
+                if key == KeyCode::KEY_DELETE && self.armed {
+                    // Del clears the binding; Escape cancels. Del cannot itself be a trigger.
+                    return CaptureAction::Clear;
+                }
                 set.insert(key);
                 if self.armed {
                     if !self.keys.contains(&key) {
@@ -243,11 +258,11 @@ impl CaptureLogic {
 
     fn message(&self) -> &'static str {
         if !self.armed {
-            "Release held keys to arm capture; Escape cancels"
+            "Release held keys to arm capture; Esc cancels, Del clears"
         } else if self.keys.is_empty() {
-            "Hold keys or buttons, release to set trigger; Escape cancels"
+            "Hold keys or buttons, release to set trigger; Esc cancels, Del clears"
         } else {
-            "Release to set trigger; Escape cancels"
+            "Release to set trigger; Esc cancels, Del clears"
         }
     }
 }
@@ -303,7 +318,7 @@ impl Worker {
             engine: Engine::new(&settings, trigger),
             handle,
             live,
-            status: format!("Inactive — mouse free (trigger {label})"),
+            status: format!("Inactive — mouse free ({})", trigger_detail(&label)),
             notice: None,
             notice_kind: NoticeKind::Info,
             mouse: None,
@@ -410,7 +425,7 @@ impl Worker {
         match notice {
             Notice::Active { label } => {
                 let now = Instant::now();
-                self.status = format!("Active — mouse grabbed (trigger {label})");
+                self.status = format!("Active — mouse grabbed ({})", trigger_detail(&label));
                 self.notice = None;
                 self.publish_axes([0.0, 0.0]);
                 self.last_tick = now;
@@ -421,7 +436,7 @@ impl Worker {
             Notice::Inactive { label } => {
                 self.publish_axes([0.0, 0.0]);
                 self.last_publish = Instant::now();
-                self.status = format!("Inactive — mouse released (trigger {label})");
+                self.status = format!("Inactive — mouse released ({})", trigger_detail(&label));
                 self.notice = None;
                 self.send_status();
             }
@@ -701,6 +716,29 @@ impl Worker {
         }
     }
 
+    fn clear_capture(&mut self) {
+        self.capture = None;
+        if let Some(mouse) = self.mouse.as_mut() {
+            drain_device(mouse);
+        }
+        self.publish_combo();
+        self.send_capture();
+        let mut settings = self.settings.clone();
+        let trigger_cleared = !settings.trigger.is_empty();
+        settings.trigger = String::new();
+        let applied = self.apply_settings_internal(settings, SaveMode::Immediate, true);
+        if !applied || !trigger_cleared {
+            // begin_capture cleared the watchers; apply_settings_internal only reopens them
+            // when the trigger changed, so an identical clear (or a failed apply) would leave
+            // the pressed sets stale without this. With no trigger keys the reopen is a no-op.
+            self.reopen_watchers();
+        }
+        if applied {
+            self.set_notice("Trigger cleared — no trigger set", NoticeKind::Info);
+            self.send_status();
+        }
+    }
+
     fn capture_handle_event(&mut self, index: usize, event: InputEvent) {
         let (action, message_changed) = match self.capture.as_mut() {
             Some(capture) => {
@@ -721,6 +759,7 @@ impl Worker {
             CaptureAction::None => {}
             CaptureAction::Cancel => self.cancel_capture(),
             CaptureAction::Commit(keys) => self.commit_capture(keys),
+            CaptureAction::Clear => self.clear_capture(),
         }
     }
 
@@ -1186,6 +1225,43 @@ mod tests {
         assert_eq!(
             logic.handle_key(0, KeyCode::KEY_A, 0),
             CaptureAction::Commit(vec![KeyCode::KEY_A])
+        );
+    }
+
+    #[test]
+    fn capture_del_clears_binding() {
+        let mut logic = CaptureLogic::new(vec![HashSet::new(), HashSet::new()]);
+        assert!(logic.armed);
+        assert_eq!(logic.handle_key(0, KeyCode::KEY_A, 1), CaptureAction::None);
+        // Del while armed clears, even mid-combo.
+        assert_eq!(
+            logic.handle_key(0, KeyCode::KEY_DELETE, 1),
+            CaptureAction::Clear
+        );
+
+        // While a seeded key is still held (not armed), Del is tracked like any other key;
+        // once everything is released, Del clears.
+        let mut sets = vec![HashSet::new(), HashSet::new()];
+        sets[0].insert(KeyCode::KEY_LEFTALT);
+        let mut logic = CaptureLogic::new(sets);
+        assert!(!logic.armed);
+        assert_eq!(
+            logic.handle_key(0, KeyCode::KEY_DELETE, 1),
+            CaptureAction::None
+        );
+        assert_eq!(
+            logic.handle_key(0, KeyCode::KEY_LEFTALT, 0),
+            CaptureAction::None
+        );
+        assert!(!logic.armed); // Del is still held.
+        assert_eq!(
+            logic.handle_key(0, KeyCode::KEY_DELETE, 0),
+            CaptureAction::None
+        );
+        assert!(logic.armed);
+        assert_eq!(
+            logic.handle_key(0, KeyCode::KEY_DELETE, 1),
+            CaptureAction::Clear
         );
     }
 
